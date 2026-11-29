@@ -8,6 +8,9 @@ import kotlinx.coroutines.flow.update
 import java.util.UUID
 
 enum class PlanStep { CLOSED, BUDGET, STORES, CATEGORIES, DETAIL }
+/** TEMPLATE-02 review: `chosen` maps template item -> offer id the User will accept; MISSING needs are never chosen. */
+data class ReuseState(val run: ReuseRun, val chosen: Map<String, String> = emptyMap(), val polling: Boolean = false,
+    val accepting: Boolean = false, val error: String? = null)
 data class PlanUiState(
     val catalogOpen: Boolean = false,
     /** Selected list / review / finalized flow, shown above the catalog when both are open. */
@@ -23,6 +26,9 @@ data class PlanUiState(
     val branches: List<PlanStore> = emptyList(),
     /** Plan awaiting delete confirmation on Home. */
     val confirmDelete: ShoppingPlan? = null,
+    /** Set while creating a Plan from a template; saving then calls API-TEMPLATE-05 instead of POST /plans. */
+    val template: ShoppingTemplate? = null,
+    val reuse: ReuseState? = null,
 ) {
     val frozen: Boolean get() = saving || opening || pending != null
     fun branchesOf(retailerId: String): List<PlanStore> = branches.filter { it.retailerId == retailerId }
@@ -57,6 +63,17 @@ sealed interface PlanAction {
     data class Delete(val id: String) : PlanAction
     data object ConfirmDelete : PlanAction
     data object CancelDelete : PlanAction
+    /** Finalized/in-progress Plan: start or resume its shopping Session. */
+    data object StartShopping : PlanAction
+    /** Finalized Plan: open the map to compute a route before starting (ROUTE-01). */
+    data object OpenRoute : PlanAction
+    data object SaveTemplate : PlanAction
+    data class Reuse(val template: ShoppingTemplate) : PlanAction
+    data class ToggleMatch(val templateItemId: String) : PlanAction
+    data class ChooseOffer(val templateItemId: String, val offerId: String) : PlanAction
+    data object AcceptMatches : PlanAction
+    data object RetryReuse : PlanAction
+    data object SkipMatches : PlanAction
 }
 
 /** Screen state owned by RegisterViewModel's scope. No I/O starts during construction. */
@@ -70,6 +87,8 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
         if (view.plan.status !in editablePlans) catalog.close()
         mutable.update { it.copy(saved = view, draft = PlanDraft.from(view.plan), catalogOpen = it.catalogOpen && view.plan.status in editablePlans) }
     }, onSessionEnded)
+    val session = SessionController(gateway, scope, { close() }, onSessionEnded)
+    val route = RouteController(gateway, scope, { view, routeId -> session.start(view, routeId) }, onSessionEnded)
     private var referenceJob: Job? = null
     private var listJob: Job? = null
     private var formJob: Job? = null
@@ -77,7 +96,7 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
     private var owner: String? = null
 
     fun clear() {
-        catalog.clear(); list.clear()
+        catalog.clear(); list.clear(); session.clear(); route.clear()
         referenceJob?.cancel(); listJob?.cancel(); formJob?.cancel()
         retryJob?.cancel()
         referenceJob = null; listJob = null; formJob = null
@@ -85,7 +104,7 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
     }
     fun home(ownerId: String) {
         if (owner != ownerId) { clear(); owner = ownerId }
-        if (state.value.step == PlanStep.CLOSED) loadPlans()
+        if (state.value.step == PlanStep.CLOSED) { loadPlans(); session.loadHome() }
     }
     fun onAction(action: PlanAction) {
         when (action) {
@@ -125,6 +144,21 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
             is PlanAction.Delete -> mutable.update { s -> s.copy(confirmDelete = s.plans.firstOrNull { it.id == action.id && it.deletable }) }
             PlanAction.CancelDelete -> mutable.update { it.copy(confirmDelete = null) }
             PlanAction.ConfirmDelete -> delete()
+            PlanAction.StartShopping -> state.value.saved?.let { session.start(it) }
+            PlanAction.OpenRoute -> state.value.saved?.takeIf { it.plan.status == PlanState.FINALIZED }?.let(route::open)
+            PlanAction.SaveTemplate -> state.value.saved?.let { session.onAction(SessionAction.AskTemplate(planId = it.plan.id)) }
+            is PlanAction.Reuse -> if (!state.value.saving) {
+                mutable.update { PlanUiState(step = PlanStep.BUDGET, plans = it.plans, nextCursor = it.nextCursor, template = action.template) }
+                loadReferences()
+            }
+            is PlanAction.ToggleMatch -> reuseEdit { r -> val match = r.run.matches.firstOrNull { it.templateItemId == action.templateItemId && it.type == "EXACT" && it.candidates.isNotEmpty() }
+                if (match == null) r else r.copy(chosen = if (action.templateItemId in r.chosen) r.chosen - action.templateItemId
+                    else r.chosen + (action.templateItemId to match.candidates.first().ref.id)) }
+            is PlanAction.ChooseOffer -> reuseEdit { r -> if (r.run.matches.any { m -> m.templateItemId == action.templateItemId && m.candidates.any { it.ref.id == action.offerId } })
+                r.copy(chosen = r.chosen + (action.templateItemId to action.offerId)) else r }
+            PlanAction.AcceptMatches -> acceptMatches()
+            PlanAction.RetryReuse -> state.value.reuse?.takeIf { !it.polling && !it.accepting }?.let { formJob?.cancel(); formJob = scope.launch { poll(it.run.copy(status = "RUNNING")) } }
+            PlanAction.SkipMatches -> if (state.value.reuse?.accepting != true) { formJob?.cancel(); mutable.update { it.copy(reuse = null, template = null) }; browse() }
         }
     }
     private fun edit(change: (PlanDraft) -> PlanDraft) {
@@ -170,10 +204,10 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
     }
     private fun close() {
         if (state.value.saving) return
-        catalog.close(); list.close()
+        catalog.close(); list.close(); session.close()
         referenceJob?.cancel(); formJob?.cancel(); retryJob?.cancel()
         mutable.update { PlanUiState(plans = it.plans, nextCursor = it.nextCursor) }
-        loadPlans()
+        loadPlans(); session.loadHome()
     }
     private fun next() {
         val s = state.value
@@ -263,6 +297,8 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
                 currentCoroutineContext().ensureActive()
                 mutable.update { it.copy(opening = false, saved = view, draft = PlanDraft.from(view.plan), maxStores = view.plan.maxStores, stores = it.stores + stores) }
                 loadReferences()
+                // A Plan being shopped opens straight on its checklist.
+                if (view.plan.status == PlanState.IN_PROGRESS) session.start(view)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { if (!ended(failure)) mutable.update { it.copy(opening = false, message = "Chưa mở được kế hoạch. Hãy quay lại danh sách và thử lại.") } }
         }
@@ -277,11 +313,22 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
         if (s.saving || s.opening || s.retrySeconds > 0 || s.step != PlanStep.CATEGORIES) return
         val errors = s.draft.errors(s.maxStores)
         if (errors.isNotEmpty()) { mutable.update { it.copy(errors = errors) }; return }
-        val mutation = s.pending ?: PlanMutation(UUID.randomUUID().toString(), s.draft.body(if (s.editing) s.saved?.plan?.version else null),
-            if (s.editing) s.saved?.plan?.id else null)
+        val template = s.template?.takeIf { !s.editing }
+        val mutation = s.pending ?: PlanMutation(UUID.randomUUID().toString(), if (template != null)
+            org.json.JSONObject(s.draft.body()).put("expected_template_version", template.version).toString()
+            else s.draft.body(if (s.editing) s.saved?.plan?.version else null), if (s.editing) s.saved?.plan?.id else null)
         mutable.update { it.copy(saving = true, pending = mutation, errors = emptyMap(), message = null) }
         formJob = scope.launch {
             try {
+                if (template != null) {
+                    val run = gateway.reuseTemplate(template.id, mutation)
+                    val view = gateway.plan(run.planId); currentCoroutineContext().ensureActive()
+                    mutable.update { it.copy(saving = false, pending = null, saved = view, draft = PlanDraft.from(view.plan), step = PlanStep.DETAIL,
+                        maxStores = view.plan.maxStores, message = null) }
+                    loadPlans()
+                    poll(run)
+                    return@launch
+                }
                 val saved = gateway.savePlan(mutation)
                 currentCoroutineContext().ensureActive()
                 mutable.update { it.copy(saving = false, pending = null, saved = saved, draft = PlanDraft.from(saved.plan),
@@ -308,6 +355,63 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
                         step = when { "budget" in fields -> PlanStep.BUDGET; "selections" in fields -> PlanStep.STORES; else -> it.step },
                         message = if (conflict) "Kế hoạch đã thay đổi trên thiết bị khác." else "Chưa lưu được kế hoạch. Kiểm tra lại thông tin hoặc tải lại dữ liệu.") }
                 } else mutable.update { it.copy(saving = false, message = "Chưa xác nhận được kết quả lưu. Nhấn Thử lưu lại để gửi đúng yêu cầu cũ, tránh tạo nháp trùng.") }
+            }
+        }
+    }
+    private fun reuseEdit(change: (ReuseState) -> ReuseState) {
+        val r = state.value.reuse ?: return
+        if (r.polling || r.accepting) return
+        mutable.update { it.copy(reuse = change(r).copy(error = null)) }
+    }
+    /** API-TEMPLATE-06 until the catalog refresh of the new Draft settles. Runs in formJob, so leaving the flow cancels it. */
+    private suspend fun poll(start: ReuseRun) {
+        var run = start
+        mutable.update { it.copy(reuse = ReuseState(run, polling = true)) }
+        try {
+            if (run.status !in setOf("QUEUED", "RUNNING")) run = gateway.reuseRun(run.planId, run.id)
+            repeat(80) { if (run.status in setOf("QUEUED", "RUNNING")) { delay(1500); run = gateway.reuseRun(run.planId, run.id) } }
+            val view = gateway.plan(run.planId); currentCoroutineContext().ensureActive()
+            // Exact matches are preselected with the cheapest known price; the User can untick or pick another place.
+            val chosen = run.matches.filter { it.type == "EXACT" && it.candidates.isNotEmpty() }.associate { it.templateItemId to it.candidates.first().ref.id }
+            mutable.update { it.copy(saved = view, draft = PlanDraft.from(view.plan), reuse = ReuseState(run, chosen, error = when (run.status) {
+                "SUCCEEDED" -> null
+                "FAILED", "INVALIDATED" -> run.error ?: "Chưa tải được sản phẩm cho kế hoạch mới."
+                else -> "Tải giá mới lâu hơn dự kiến. Kế hoạch đã được lưu; hãy thử kiểm tra lại."
+            })) }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) {
+            if (!ended(failure)) mutable.update { it.copy(reuse = ReuseState(run, error = "Chưa kiểm tra được kết quả. Kế hoạch đã được lưu; hãy thử lại.")) }
+        }
+    }
+    private fun acceptMatches() {
+        val s = state.value; val r = s.reuse ?: return; val view = s.saved ?: return
+        if (r.polling || r.accepting || r.chosen.isEmpty() || r.run.status != "SUCCEEDED") return
+        val matches = org.json.JSONArray(r.chosen.mapNotNull { (itemId, offerId) ->
+            val item = r.run.items.firstOrNull { it.id == itemId } ?: return@mapNotNull null
+            val offer = r.run.matches.firstOrNull { it.templateItemId == itemId }?.candidates?.firstOrNull { it.ref.id == offerId } ?: return@mapNotNull null
+            org.json.JSONObject().put("template_item_id", itemId).put("offer_ref", org.json.JSONObject().put("kind", offer.ref.kind).put("id", offer.ref.id))
+                .put("expected_offer_version", offer.version).put("quantity", item.quantity.value)
+        })
+        val body = org.json.JSONObject().put("expected_version", view.plan.version).put("run_id", r.run.id).put("matches", matches).toString()
+        mutable.update { it.copy(reuse = r.copy(accepting = true, error = null)) }
+        formJob = scope.launch {
+            try {
+                val filled = gateway.acceptMatches(view.plan.id, PlanMutation(UUID.randomUUID().toString(), body, view.plan.id)); currentCoroutineContext().ensureActive()
+                mutable.update { it.copy(saved = filled, draft = PlanDraft.from(filled.plan), reuse = null, template = null, listOpen = true) }
+                list.open(filled); loadPlans()
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                if (ended(failure)) return@launch
+                val code = (failure as? AuthFailure.Http)?.code
+                // A changed price or Plan needs a fresh review; reload the Run instead of resending an old consent.
+                if (code in setOf("PRICE_CHANGED", "VERSION_CONFLICT", "OFFER_UNAVAILABLE")) {
+                    poll(r.run.copy(status = "RUNNING"))
+                    mutable.update { it.copy(reuse = it.reuse?.copy(error = "Giá hoặc kế hoạch vừa thay đổi. Hãy kiểm tra lại các món rồi thêm.")) }
+                } else mutable.update { it.copy(reuse = r.copy(error = when (code) {
+                    "DUPLICATE_ITEM" -> "Một món đã có trong kế hoạch. Bỏ chọn món đó rồi thử lại."
+                    null -> "Chưa thêm được món. Kiểm tra kết nối và thử lại."
+                    else -> "Chưa thêm được món ($code)."
+                })) }
             }
         }
     }

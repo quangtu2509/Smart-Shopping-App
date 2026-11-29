@@ -61,6 +61,21 @@ class AuthSessionRepository(private val api: AuthGateway, private val store: Ses
     override suspend fun reviewPlan(planId: String, version: Int): FinalizationReview = mutex.withLock { authorized { api.reviewPlan(it, planId, version) } }
     override suspend fun finalizePlan(planId: String, mutation: PlanMutation) = mutex.withLock { authorized { api.finalizePlan(it, planId, mutation) } }
     override suspend fun reopenPlan(planId: String, mutation: PlanMutation): ShoppingPlanView = mutex.withLock { authorized { api.reopenPlan(it, planId, mutation) } }
+    override suspend fun startSession(planId: String, mutation: PlanMutation): ShoppingSession = mutex.withLock { authorized { api.startSession(it, planId, mutation) } }
+    override suspend fun session(id: String): ShoppingSession = mutex.withLock { authorized { api.session(it, id) } }
+    override suspend fun sessionOutcome(sessionId: String, itemId: String, mutation: PlanMutation): ShoppingSession =
+        mutex.withLock { authorized { api.sessionOutcome(it, sessionId, itemId, mutation) } }
+    override suspend fun completeSession(sessionId: String, mutation: PlanMutation): ShoppingHistory = mutex.withLock { authorized { api.completeSession(it, sessionId, mutation) } }
+    override suspend fun histories(cursor: String?): HistoryPage = mutex.withLock { authorized { api.histories(it, cursor) } }
+    override suspend fun saveTemplate(mutation: PlanMutation): ShoppingTemplate = mutex.withLock { authorized { api.saveTemplate(it, mutation) } }
+    override suspend fun templates(cursor: String?): TemplatePage = mutex.withLock { authorized { api.templates(it, cursor) } }
+    override suspend fun reuseTemplate(templateId: String, mutation: PlanMutation): ReuseRun = mutex.withLock { authorized { api.reuseTemplate(it, templateId, mutation) } }
+    override suspend fun reuseRun(planId: String, runId: String): ReuseRun = mutex.withLock { authorized { api.reuseRun(it, planId, runId) } }
+    override suspend fun acceptMatches(planId: String, mutation: PlanMutation): ShoppingPlanView = mutex.withLock { authorized { api.acceptMatches(it, planId, mutation) } }
+    override suspend fun createRoute(planId: String, mutation: PlanMutation): RouteRun = mutex.withLock { authorized { api.createRoute(it, planId, mutation) } }
+    override suspend fun routeCandidates(planId: String, start: GeoPoint, radius: Int): RouteCandidates =
+        mutex.withLock { authorized { api.routeCandidates(it, planId, start, radius) } }
+    override suspend fun deleteTemplate(id: String, version: Int) = mutex.withLock { authorized { api.deleteTemplate(it, id, version) } }
 
     suspend fun revoke(id: String): Boolean = mutex.withLock {
         val current = session ?: throw AuthFailure.SessionEnded()

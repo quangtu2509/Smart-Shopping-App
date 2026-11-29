@@ -46,7 +46,7 @@ fun PlanContent(state: PlanUiState, onAction: (PlanAction) -> Unit, modifier: Mo
                 IconButton({ onAction(PlanAction.Back) }, enabled = !state.saving && !state.opening) {
                     Icon(painterResource(R.drawable.ic_auth_arrow_back), "Quay lại")
                 }
-                Text(if (number == 0) "Kế hoạch của bạn" else if (state.editing) "Sửa kế hoạch" else "Tạo kế hoạch", Modifier.weight(1f),
+                Text(if (number == 0) "Kế hoạch của bạn" else if (state.editing) "Sửa kế hoạch" else if (state.template != null) "Tạo kế hoạch từ mẫu" else "Tạo kế hoạch", Modifier.weight(1f),
                     style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 if (number > 0) TextButton({ onAction(PlanAction.Cancel) }, enabled = !state.saving && !state.opening) { Text("Hủy") }
             }
@@ -56,11 +56,12 @@ fun PlanContent(state: PlanUiState, onAction: (PlanAction) -> Unit, modifier: Mo
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         state.message?.let { PlanNotice(it, error = state.saved == null || state.step != PlanStep.DETAIL) }
+                        if (number > 0) state.template?.let { PlanNotice("Dùng lại mẫu \"${it.name}\" (${it.items.size} món). Chọn ngân sách, nơi mua và nhóm hàng; giá sẽ được tải mới.") }
                         when (state.step) {
                             PlanStep.BUDGET -> BudgetStep(state, onAction)
                             PlanStep.STORES -> StoreStep(state, onAction)
                             PlanStep.CATEGORIES -> CategoryStep(state, onAction)
-                            PlanStep.DETAIL -> PlanDetail(state)
+                            PlanStep.DETAIL -> state.reuse?.let { ReuseReview(state, it, onAction) } ?: PlanDetail(state)
                             PlanStep.CLOSED -> Unit
                         }
                     }
@@ -77,6 +78,7 @@ fun PlanContent(state: PlanUiState, onAction: (PlanAction) -> Unit, modifier: Mo
                             PlanStep.CLOSED, PlanStep.DETAIL -> null
                         }
                         inputError?.let { ErrorText(it) }
+                        if (state.step == PlanStep.DETAIL && state.reuse != null) ReuseActions(state.reuse, onAction) else {
                         val canEdit = state.saved?.plan?.status in editablePlans
                         Button(onClick = { onAction(when {
                             state.step == PlanStep.DETAIL && !canEdit -> PlanAction.OpenList
@@ -94,6 +96,7 @@ fun PlanContent(state: PlanUiState, onAction: (PlanAction) -> Unit, modifier: Mo
                                 state.step == PlanStep.DETAIL && !canEdit -> "Xem kế hoạch đã chốt"
                                 state.step == PlanStep.DETAIL -> "Xem sản phẩm"
                                 state.step == PlanStep.CATEGORIES && state.editing -> "Lưu thay đổi"
+                                state.step == PlanStep.CATEGORIES && state.template != null -> "Tạo kế hoạch từ mẫu"
                                 // Saving a new plan opens its catalog right away (PlanController.save -> browse).
                                 state.step == PlanStep.CATEGORIES -> "Tạo kế hoạch & xem sản phẩm"
                                 else -> "Tiếp tục"
@@ -109,6 +112,7 @@ fun PlanContent(state: PlanUiState, onAction: (PlanAction) -> Unit, modifier: Mo
                         }
                         else if (number > 0) Text(when (number) { 1 -> "Tiếp theo: Chọn cửa hàng"; 2 -> "Đã chọn ${state.draft.selections.size}/${state.maxStores ?: 3} nơi mua · Tiếp theo: Chọn nhóm hàng"; else -> "${state.draft.categoryIds.size} nhóm hàng đã chọn" },
                             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
+                        }
                     }
                 }
             }
@@ -358,6 +362,71 @@ private fun PlanDetail(state: PlanUiState) {
     view.warnings.forEach { PlanNotice(it.message) }
     ReferenceDetailError(state)
     PlanNotice("Kế hoạch đã được lưu. Mở danh mục để xem sản phẩm theo nơi mua và nhóm hàng đã chọn.")
+}
+
+/** TEMPLATE-02 review: exact matches are preselected; missing needs are listed, never priced or auto-replaced. */
+@Composable
+private fun ColumnScope.ReuseReview(state: PlanUiState, reuse: ReuseState, onAction: (PlanAction) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Text("Kiểm tra món từ mẫu", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+    PlanSummary(state, includePlaces = true)
+    if (reuse.polling) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        CircularProgressIndicator(Modifier.size(24.dp)); Text("Đang tải giá mới tại nơi mua đã chọn…", style = MaterialTheme.typography.bodyMedium)
+    }
+    reuse.error?.let { PlanNotice(it, error = true) }
+    if (reuse.run.status != "SUCCEEDED") return
+    val byItem = reuse.run.matches.associateBy { it.templateItemId }
+    val exact = reuse.run.items.filter { byItem[it.id]?.let { m -> m.type == "EXACT" && m.candidates.isNotEmpty() } == true }
+    val missing = reuse.run.items - exact.toSet()
+    if (exact.isNotEmpty()) Text("Tìm thấy ${exact.size} món (${reuse.chosen.size} đã chọn)", style = MaterialTheme.typography.titleMedium)
+    exact.forEach { item ->
+        val candidates = byItem.getValue(item.id).candidates
+        val chosen = candidates.firstOrNull { it.ref.id == reuse.chosen[item.id] }
+        Surface(shape = RoundedCornerShape(12.dp), color = colors.surfaceContainerLowest, border = BorderStroke(1.dp, colors.outlineVariant)) {
+            Column(Modifier.fillMaxWidth().padding(8.dp)) {
+                Row(Modifier.fillMaxWidth().toggleable(chosen != null, enabled = !reuse.accepting, role = Role.Checkbox) { onAction(PlanAction.ToggleMatch(item.id)) },
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(chosen != null, null)
+                    Column(Modifier.weight(1f)) {
+                        Text(item.name, style = MaterialTheme.typography.titleSmall)
+                        Text("${item.quantity.value} ${item.unit} · ${priorityLabel(item.priority)}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
+                    val price = (chosen ?: candidates.first()).price
+                    Text(price?.let { planMoney(it.amount.toPlainString(), it.currency) } ?: "Chưa có giá", style = MaterialTheme.typography.titleSmall,
+                        color = if (price == null) colors.error else colors.primary, fontWeight = FontWeight.Bold)
+                }
+                // Same product at more than one chosen chain: the User picks where to buy it.
+                if (candidates.size > 1) FlowRow(Modifier.padding(start = 48.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    candidates.forEach { offer ->
+                        FilterChip(offer.ref.id == reuse.chosen[item.id], { onAction(PlanAction.ChooseOffer(item.id, offer.ref.id)) }, enabled = !reuse.accepting,
+                            label = { Text((state.retailers.firstOrNull { it.id == offer.retailerId }?.name ?: "Nơi mua") + " · " +
+                                (offer.price?.let { planMoney(it.amount.toPlainString(), it.currency) } ?: "chưa có giá")) })
+                    }
+                }
+            }
+        }
+    }
+    if (missing.isNotEmpty()) {
+        Text("Chưa tìm thấy ${missing.size} món", style = MaterialTheme.typography.titleMedium)
+        PlanNotice("Các món này không có ở nơi mua hoặc nhóm hàng đã chọn (hoặc là món tự ghi). Ứng dụng không tự thay bằng sản phẩm khác; bạn có thể tìm trong danh mục sau khi thêm: " +
+            missing.joinToString { "${it.name} ×${it.quantity.value}" })
+    }
+}
+
+@Composable
+private fun ReuseActions(reuse: ReuseState, onAction: (PlanAction) -> Unit) {
+    val ready = reuse.run.status == "SUCCEEDED"
+    Button({ onAction(if (ready) PlanAction.AcceptMatches else PlanAction.RetryReuse) }, Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        enabled = !reuse.polling && !reuse.accepting && (!ready || reuse.chosen.isNotEmpty()), shape = RoundedCornerShape(16.dp)) {
+        Text(when {
+            reuse.polling -> "Đang tải giá mới…"
+            reuse.accepting -> "Đang thêm vào kế hoạch…"
+            ready && reuse.chosen.isEmpty() -> "Chọn ít nhất một món"
+            ready -> "Thêm ${reuse.chosen.size} món vào kế hoạch"
+            else -> "Thử kiểm tra lại"
+        }, textAlign = TextAlign.Center)
+    }
+    TextButton({ onAction(PlanAction.SkipMatches) }, enabled = !reuse.accepting) { Text("Bỏ qua, tự chọn trong danh mục") }
 }
 
 @Composable

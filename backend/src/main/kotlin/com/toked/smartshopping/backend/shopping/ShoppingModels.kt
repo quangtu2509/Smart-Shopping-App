@@ -85,6 +85,58 @@ import kotlinx.serialization.Serializable
     val final_purchased_total: String, val is_complete: Boolean, val missing_purchased_price_item_ids: List<String>,
     val currency: String, val completed_at: String, val warnings: List<ShoppingWarning>,
 )
+/** API-SESSION-01..03. active_route stays null until ROUTE-01 exists; totals are computed from the immutable item snapshots. */
+@Serializable data class SessionView(
+    val id: String, val version: Int, val plan_id: String, val plan_revision: Int, val status: String,
+    val items: List<SessionItemSnapshot>, val active_route: kotlinx.serialization.json.JsonObject? = null, val active_budget: BudgetSummary,
+    val purchased_total: String, val purchased_total_complete: Boolean, val missing_purchased_price_item_ids: List<String>,
+    val history_id: String?, val warnings: List<ShoppingWarning> = emptyList(),
+)
+/** API-SESSION-09 result. */
+@Serializable data class CompletionResult(val session: SessionView, val history: HistorySnapshot)
+/** `name` is a display hint captured when the template was saved; it is never a current catalog name or price. */
+@Serializable data class TemplateItem(
+    val id: String, val product_id: String?, val custom_name: String?, val name: String,
+    val quantity: String, val unit: String, val priority: Priority,
+)
+@Serializable data class Template(
+    val id: String, val version: Int, val name: String, val source_plan_id: String?, val source_history_id: String?,
+    val items: List<TemplateItem>, val created_at: String,
+)
+/** EQUIVALENT is part of the contract but not produced yet: without a reviewed equivalence rule, a non-exact need stays MISSING. */
+@Serializable enum class MatchType { EXACT, EQUIVALENT, MISSING }
+@Serializable data class TemplateMatch(val template_item_id: String, val match_type: MatchType, val candidate_offers: List<Offer>, val requires_confirmation: Boolean)
+@Serializable data class TemplateReuseResult(val plan: Plan, val matches: List<TemplateMatch>, val warnings: List<ShoppingWarning> = emptyList())
+@Serializable data class RunError(val code: String, val message: String)
+/** API-TEMPLATE-05/06 Run. `items` is the template copy the matches refer to (not in the generic Run DTO; needed to show names). */
+@Serializable data class TemplateReuseRun(
+    val id: String, val kind: String = "TEMPLATE_REUSE", val resource_id: String, val status: String, val input_version: Int,
+    val result: TemplateReuseResult?, val error: RunError?, val created_at: String, val expires_at: String, val items: List<TemplateItem>,
+)
+/** ROUTE-01. `source` is GEOAPIFY:<place_id>, PLAN_STORE or MANUAL (a point the User placed for a retailer with no branch found). */
+@Serializable data class RouteStop(
+    val id: String, val sequence: Int, val retailer_id: String, val store_id: String?, val name: String, val address: String?,
+    val location: Coordinate, val source: String, val leg_distance_meters: Double, val leg_duration_seconds: Double,
+)
+/** `geometry` is the [longitude, latitude] path; times are estimates without live traffic. */
+@Serializable data class RouteView(
+    val id: String, val plan_id: String, val plan_revision: Int, val status: String, val travel_mode: String,
+    val start_location: Coordinate, val stops: List<RouteStop>, val geometry: List<List<Double>>,
+    val distance_meters: Double, val duration_seconds: Double, val missing_retailer_ids: List<String>,
+    val warnings: List<ShoppingWarning>, val attribution: List<StoreAttribution>, val created_at: String,
+)
+/** A stop the User fixed: a branch picked from the candidates (place_id set) or a point placed on the map. Display text only, never a price. */
+data class ChosenStop(val location: Coordinate, val placeId: String? = null, val name: String? = null, val address: String? = null)
+@Serializable data class RouteCandidate(val place_id: String?, val store_id: String?, val name: String, val address: String?,
+    val location: Coordinate, val distance_meters: Double?, val source: String)
+@Serializable data class RetailerCandidates(val retailer_id: String, val name: String, val candidates: List<RouteCandidate>)
+/** Branches near the start for each retailer of the finalized Plan, nearest first (straight-line distance from the provider). */
+@Serializable data class RouteCandidates(val retailers: List<RetailerCandidates>, val radius_meters: Int, val attribution: List<StoreAttribution>)
+/** API-ROUTE-01/02 Run. A FAILED run still names the retailers without a branch so the User can place them. */
+@Serializable data class RouteRun(
+    val id: String, val kind: String = "ROUTE", val resource_id: String, val status: String, val input_version: Int,
+    val result: RouteView?, val error: RunError?, val missing_retailer_ids: List<String>, val created_at: String, val expires_at: String,
+)
 @Serializable data class ItemInput(
     val quantity: String, val offer_ref: OfferRef? = null, val expected_offer_version: String? = null,
     val custom_name: String? = null, val unit: String? = null, val priority: Priority = Priority.RECOMMENDED,

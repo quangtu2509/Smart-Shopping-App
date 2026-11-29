@@ -28,10 +28,18 @@ import java.util.concurrent.TimeoutException
 internal class ProviderHttp(private val timeout: Duration, private val maxResponseBytes: Int, private val clock: Clock) : AutoCloseable {
     private val client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).connectTimeout(timeout).build()
 
-    suspend fun get(origin: URI, path: String, params: Map<String, String>, headers: Map<String, String> = emptyMap()): String {
+    suspend fun get(origin: URI, path: String, params: Map<String, String>, headers: Map<String, String> = emptyMap()): String =
+        send(origin, path, params, headers, null)
+
+    /** JSON POST (Geoapify Route Matrix); same limits and failure mapping as [get]. */
+    suspend fun post(origin: URI, path: String, params: Map<String, String>, json: String): String =
+        send(origin, path, params, mapOf("Content-Type" to "application/json"), json)
+
+    private suspend fun send(origin: URI, path: String, params: Map<String, String>, headers: Map<String, String>, json: String?): String {
         val encoded = params.entries.joinToString("&") { (key, value) -> "$key=${URLEncoder.encode(value, StandardCharsets.UTF_8)}" }
         val builder = HttpRequest.newBuilder(URI("$origin$path${if (encoded.isEmpty()) "" else "?$encoded"}"))
-            .GET().timeout(timeout).header("Accept", "application/json")
+            .timeout(timeout).header("Accept", "application/json")
+        if (json == null) builder.GET() else builder.POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
         headers.forEach { (name, value) -> builder.header(name, value) }
         val request = builder.build()
         val body = runInterruptible(Dispatchers.IO) {

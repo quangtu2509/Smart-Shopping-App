@@ -31,6 +31,23 @@ interface PlanGateway : CatalogGateway {
     suspend fun reviewPlan(planId: String, version: Int): FinalizationReview = throw AuthFailure.Unconfigured()
     suspend fun finalizePlan(planId: String, mutation: PlanMutation): Unit = throw AuthFailure.Unconfigured()
     suspend fun reopenPlan(planId: String, mutation: PlanMutation): ShoppingPlanView = throw AuthFailure.Unconfigured()
+    /** API-SESSION-01; resumes the Plan's active Session when one already exists. */
+    suspend fun startSession(planId: String, mutation: PlanMutation): ShoppingSession = throw AuthFailure.Unconfigured()
+    suspend fun session(id: String): ShoppingSession = throw AuthFailure.Unconfigured()
+    suspend fun sessionOutcome(sessionId: String, itemId: String, mutation: PlanMutation): ShoppingSession = throw AuthFailure.Unconfigured()
+    suspend fun completeSession(sessionId: String, mutation: PlanMutation): ShoppingHistory = throw AuthFailure.Unconfigured()
+    suspend fun histories(cursor: String?): HistoryPage = throw AuthFailure.Unconfigured()
+    suspend fun saveTemplate(mutation: PlanMutation): ShoppingTemplate = throw AuthFailure.Unconfigured()
+    suspend fun templates(cursor: String?): TemplatePage = throw AuthFailure.Unconfigured()
+    suspend fun deleteTemplate(id: String, version: Int): Unit = throw AuthFailure.Unconfigured()
+    /** API-TEMPLATE-05..07. */
+    suspend fun reuseTemplate(templateId: String, mutation: PlanMutation): ReuseRun = throw AuthFailure.Unconfigured()
+    suspend fun reuseRun(planId: String, runId: String): ReuseRun = throw AuthFailure.Unconfigured()
+    suspend fun acceptMatches(planId: String, mutation: PlanMutation): ShoppingPlanView = throw AuthFailure.Unconfigured()
+    /** API-ROUTE-01; the backend computes before answering, so the 202 Run is already SUCCEEDED or FAILED. */
+    suspend fun createRoute(planId: String, mutation: PlanMutation): RouteRun = throw AuthFailure.Unconfigured()
+    /** Branches of each retailer near `start` (read-only); `radius` is 10000 or the wider 25000. */
+    suspend fun routeCandidates(planId: String, start: GeoPoint, radius: Int): RouteCandidates = throw AuthFailure.Unconfigured()
 }
 
 /** API-FINAL-01: `view` holds the items and server totals with current catalog prices applied. */
@@ -73,6 +90,17 @@ internal object PlanDecoders {
         catch (_: org.json.JSONException) { throw AuthFailure.InvalidResponse() }
         catch (_: IllegalArgumentException) { throw AuthFailure.InvalidResponse() }
         catch (_: InvalidShoppingResponse) { throw AuthFailure.InvalidResponse() }
+        catch (_: java.time.format.DateTimeParseException) { throw AuthFailure.InvalidResponse() }
+    private fun <T> items(d: JSONObject, block: (JSONObject) -> T): List<T> = d.getJSONArray("items").let { a -> (0 until a.length()).map { block(a.getJSONObject(it)) } }
+    fun session(raw: String): ShoppingSession = decode { ShoppingContracts.session(data(raw)) }
+    /** API-SESSION-09 returns {session, history}; the UI continues with the History. */
+    fun completion(raw: String): ShoppingHistory = decode { ShoppingContracts.history(data(raw).getJSONObject("history")) }
+    fun histories(raw: String): HistoryPage = decode { data(raw).let { HistoryPage(items(it, ShoppingContracts::history), cursor(it)) } }
+    fun template(raw: String): ShoppingTemplate = decode { ShoppingContracts.template(data(raw)) }
+    fun reuseRun(raw: String): ReuseRun = decode { ShoppingContracts.reuseRun(data(raw)) }
+    fun routeRun(raw: String): RouteRun = decode { ShoppingContracts.routeRun(data(raw)) }
+    fun routeCandidates(raw: String): RouteCandidates = decode { ShoppingContracts.routeCandidates(data(raw)) }
+    fun templates(raw: String): TemplatePage = decode { data(raw).let { TemplatePage(items(it, ShoppingContracts::template), cursor(it)) } }
     fun references(raw: String): PlanReferencePage = decode {
         val d = data(raw); val a = d.getJSONArray("items")
         PlanReferencePage((0 until a.length()).map { a.getJSONObject(it).let { p ->

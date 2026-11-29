@@ -47,7 +47,7 @@ class HomeUiTest {
         compose.onNodeWithText("Lịch sử gần đây").performScrollTo().assertIsDisplayed()
         picture("home-light-bottom.png")
         compose.onNodeWithText("Dùng lại mẫu").performScrollTo().performClick()
-        compose.onNodeWithText("Mẫu chưa sẵn sàng").assertIsDisplayed()
+        compose.onNodeWithText("Chưa có mẫu đã lưu").assertIsDisplayed()
     }
 
     @Test fun planCardsShowStatusAndNameMissingPricesInsteadOfZero() {
@@ -108,9 +108,9 @@ class HomeUiTest {
         compose.onNodeWithText("Về trang chủ").performClick()
         compose.onNodeWithText("Trang chủ").assertIsSelected()
         compose.onNodeWithText("Lịch sử").performClick()
-        compose.onNodeWithText("Lịch sử chưa sẵn sàng").assertIsDisplayed()
+        compose.onNodeWithText("Chưa có lịch sử mua sắm").assertIsDisplayed()
         compose.onNodeWithText("Mẫu").performClick()
-        compose.onNodeWithText("Mẫu chưa sẵn sàng").assertIsDisplayed()
+        compose.onNodeWithText("Chưa có mẫu đã lưu").assertIsDisplayed()
         compose.onNodeWithText("Cá nhân").performClick()
         compose.onNodeWithText("owner@example.com").assertIsDisplayed()
         compose.onNodeWithText("Tối đa 2 cửa hàng").assertIsDisplayed()

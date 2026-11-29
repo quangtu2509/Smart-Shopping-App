@@ -83,10 +83,21 @@ fun ListContent(state: ListUiState, references: PlanUiState, onAction: (ListActi
                             TextButton({ onAction(ListAction.BackToList) }, Modifier.fillMaxWidth(), enabled = !state.busy) { Text("Quay lại chỉnh sửa danh sách") }
                         }
                         ListScreen.FINALIZED -> {
-                            if (view.plan.status == PlanState.FINALIZED) OutlinedButton({ onAction(ListAction.Reopen) }, Modifier.fillMaxWidth(), enabled = !state.busy) {
-                                Icon(painterResource(R.drawable.ic_auth_edit), null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Sửa kế hoạch")
+                            val status = view.plan.status
+                            if (status == PlanState.FINALIZED || status == PlanState.IN_PROGRESS) Button({ onPlanAction(PlanAction.StartShopping) },
+                                Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = !state.busy, shape = RoundedCornerShape(16.dp)) {
+                                Text(if (status == PlanState.FINALIZED) "Bắt đầu mua sắm" else "Tiếp tục mua sắm")
+                                Spacer(Modifier.width(8.dp)); Icon(painterResource(R.drawable.ic_auth_arrow_forward), null, Modifier.size(20.dp))
                             }
-                            Button({ onPlanAction(PlanAction.Home) }, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = !state.busy, shape = RoundedCornerShape(16.dp)) { Text("Về trang chủ") }
+                            if (status == PlanState.FINALIZED) OutlinedButton({ onPlanAction(PlanAction.OpenRoute) },
+                                Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = !state.busy) { Text("Xem bản đồ và tuyến đi") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (status == PlanState.FINALIZED) OutlinedButton({ onAction(ListAction.Reopen) }, Modifier.weight(1f), enabled = !state.busy) {
+                                    Icon(painterResource(R.drawable.ic_auth_edit), null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Sửa kế hoạch")
+                                }
+                                OutlinedButton({ onPlanAction(PlanAction.SaveTemplate) }, Modifier.weight(1f), enabled = !state.busy) { Text("Lưu thành mẫu") }
+                            }
+                            TextButton({ onPlanAction(PlanAction.Home) }, Modifier.fillMaxWidth(), enabled = !state.busy) { Text("Về trang chủ") }
                         }
                     }
                 }
@@ -175,7 +186,7 @@ private fun LazyListScope.finalized(view: ShoppingPlanView, references: PlanUiSt
     item {
         ListNotice("Giá đã được lưu tại thời điểm chốt nên danh sách không tự thay đổi theo dữ liệu mới. Giá thực tế tại chi nhánh có thể chênh lệch nhẹ.")
     }
-    item { ListNotice("Chọn chi nhánh và tạo lộ trình sẽ có ở bước tiếp theo khi tính năng bản đồ được kết nối.") }
+    item { ListNotice("Bản đồ và lộ trình chưa được kết nối. Bạn vẫn có thể bắt đầu mua sắm với checklist theo từng nơi mua.") }
 }
 
 @Composable private fun BudgetCard(plan: ShoppingPlan, count: Int) {
@@ -312,7 +323,7 @@ private fun LazyListScope.finalized(view: ShoppingPlanView, references: PlanUiSt
     }
 }
 
-@Composable private fun MoneyRow(label: String, value: Money, emphasis: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface) {
+@Composable internal fun MoneyRow(label: String, value: Money, emphasis: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(planMoney(value.amount.toPlainString(), value.currency), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = emphasis)
@@ -327,7 +338,7 @@ private fun LazyListScope.finalized(view: ShoppingPlanView, references: PlanUiSt
     }
 }
 
-@Composable private fun ListNotice(text: String, error: Boolean = false) {
+@Composable internal fun ListNotice(text: String, error: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     Surface(color = if (error) colors.errorContainer else colors.secondaryContainer, shape = RoundedCornerShape(12.dp)) {
         Text(text, Modifier.fillMaxWidth().padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall,

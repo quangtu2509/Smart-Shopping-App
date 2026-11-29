@@ -40,7 +40,9 @@ class AuthChallenge(val id: String, val nextAction: String, val expiresAt: Strin
 sealed class AuthFailure : Exception() {
     class NextStep(val challenge: AuthChallenge) : AuthFailure()
     class GoogleCancelled : AuthFailure()
-    class Http(val status: Int, val code: String, val fields: Map<String, String>, val retryAfter: Int?) : AuthFailure()
+    /** `details` keeps only string values of the error details (e.g. the active session_id on API-SESSION-01). */
+    class Http(val status: Int, val code: String, val fields: Map<String, String>, val retryAfter: Int?,
+        val details: Map<String, String> = emptyMap()) : AuthFailure()
     class Network : AuthFailure()
     class InvalidResponse : AuthFailure()
     class Unconfigured : AuthFailure()
@@ -64,6 +66,19 @@ interface AuthGateway {
     suspend fun reviewPlan(accessToken: String, planId: String, version: Int): FinalizationReview = throw AuthFailure.Unconfigured()
     suspend fun finalizePlan(accessToken: String, planId: String, mutation: PlanMutation): Unit = throw AuthFailure.Unconfigured()
     suspend fun reopenPlan(accessToken: String, planId: String, mutation: PlanMutation): ShoppingPlanView = throw AuthFailure.Unconfigured()
+    suspend fun startSession(accessToken: String, planId: String, mutation: PlanMutation): ShoppingSession = throw AuthFailure.Unconfigured()
+    suspend fun session(accessToken: String, id: String): ShoppingSession = throw AuthFailure.Unconfigured()
+    suspend fun sessionOutcome(accessToken: String, sessionId: String, itemId: String, mutation: PlanMutation): ShoppingSession = throw AuthFailure.Unconfigured()
+    suspend fun completeSession(accessToken: String, sessionId: String, mutation: PlanMutation): ShoppingHistory = throw AuthFailure.Unconfigured()
+    suspend fun histories(accessToken: String, cursor: String?): HistoryPage = throw AuthFailure.Unconfigured()
+    suspend fun saveTemplate(accessToken: String, mutation: PlanMutation): ShoppingTemplate = throw AuthFailure.Unconfigured()
+    suspend fun templates(accessToken: String, cursor: String?): TemplatePage = throw AuthFailure.Unconfigured()
+    suspend fun deleteTemplate(accessToken: String, id: String, version: Int): Unit = throw AuthFailure.Unconfigured()
+    suspend fun reuseTemplate(accessToken: String, templateId: String, mutation: PlanMutation): ReuseRun = throw AuthFailure.Unconfigured()
+    suspend fun reuseRun(accessToken: String, planId: String, runId: String): ReuseRun = throw AuthFailure.Unconfigured()
+    suspend fun acceptMatches(accessToken: String, planId: String, mutation: PlanMutation): ShoppingPlanView = throw AuthFailure.Unconfigured()
+    suspend fun createRoute(accessToken: String, planId: String, mutation: PlanMutation): RouteRun = throw AuthFailure.Unconfigured()
+    suspend fun routeCandidates(accessToken: String, planId: String, start: GeoPoint, radius: Int): RouteCandidates = throw AuthFailure.Unconfigured()
     suspend fun shoppingProfile(accessToken: String): ShoppingProfile = throw AuthFailure.Unconfigured()
     suspend fun saveShoppingProfile(accessToken: String, patch: ProfilePatch): ShoppingProfile = throw AuthFailure.Unconfigured()
     suspend fun references(accessToken: String, kind: String, cursor: String? = null): ReferencePage = throw AuthFailure.Unconfigured()
@@ -244,6 +259,40 @@ class AuthApi(baseUrl: String, allowLocalHttp: Boolean = false) : AuthGateway {
     }
     override suspend fun reopenPlan(accessToken: String, planId: String, mutation: PlanMutation): ShoppingPlanView = PlanDecoders.view(
         request("plans", "POST", mutation.body, accessToken, segments = listOf(planId, "reopen"), idempotencyKey = mutation.key))
+    override suspend fun startSession(accessToken: String, planId: String, mutation: PlanMutation): ShoppingSession = PlanDecoders.session(
+        try { request("plans", "POST", mutation.body, accessToken, expected = 201, segments = listOf(planId, "shopping-sessions"), idempotencyKey = mutation.key) }
+        catch (failure: AuthFailure.Http) {
+            // API-SESSION-01 answers 409 with the owner's active Session; resume it instead of failing.
+            request("shopping-sessions", accessToken = accessToken, segment = failure.details["session_id"]?.takeIf { failure.status == 409 } ?: throw failure)
+        })
+    override suspend fun session(accessToken: String, id: String): ShoppingSession =
+        PlanDecoders.session(request("shopping-sessions", accessToken = accessToken, segment = id))
+    override suspend fun sessionOutcome(accessToken: String, sessionId: String, itemId: String, mutation: PlanMutation): ShoppingSession = PlanDecoders.session(
+        request("shopping-sessions", "PATCH", mutation.body, accessToken, segments = listOf(sessionId, "items", itemId, "outcome"), idempotencyKey = mutation.key))
+    override suspend fun completeSession(accessToken: String, sessionId: String, mutation: PlanMutation): ShoppingHistory = PlanDecoders.completion(
+        request("shopping-sessions", "POST", mutation.body, accessToken, segments = listOf(sessionId, "complete"), idempotencyKey = mutation.key))
+    // shortcut: API-HISTORY-01 returns full snapshots, so pages stay small; add a summary projection when histories grow long.
+    override suspend fun histories(accessToken: String, cursor: String?): HistoryPage =
+        PlanDecoders.histories(request("histories", accessToken = accessToken, query = mapOf("limit" to "10", "cursor" to cursor)))
+    override suspend fun saveTemplate(accessToken: String, mutation: PlanMutation): ShoppingTemplate =
+        PlanDecoders.template(request("templates", "POST", mutation.body, accessToken, expected = 201, idempotencyKey = mutation.key))
+    override suspend fun templates(accessToken: String, cursor: String?): TemplatePage =
+        PlanDecoders.templates(request("templates", accessToken = accessToken, query = mapOf("limit" to "20", "cursor" to cursor)))
+    override suspend fun reuseTemplate(accessToken: String, templateId: String, mutation: PlanMutation): ReuseRun = PlanDecoders.reuseRun(
+        request("templates", "POST", mutation.body, accessToken, expected = 202, segments = listOf(templateId, "reuse"), idempotencyKey = mutation.key))
+    override suspend fun reuseRun(accessToken: String, planId: String, runId: String): ReuseRun =
+        PlanDecoders.reuseRun(request("plans", accessToken = accessToken, segments = listOf(planId, "template-reuse-runs", runId)))
+    override suspend fun acceptMatches(accessToken: String, planId: String, mutation: PlanMutation): ShoppingPlanView = PlanDecoders.view(
+        request("plans", "POST", mutation.body, accessToken, segments = listOf(planId, "template-matches", "accept"), idempotencyKey = mutation.key))
+    override suspend fun createRoute(accessToken: String, planId: String, mutation: PlanMutation): RouteRun = PlanDecoders.routeRun(
+        request("plans", "POST", mutation.body, accessToken, expected = 202, segments = listOf(planId, "route-runs"), idempotencyKey = mutation.key))
+    override suspend fun routeCandidates(accessToken: String, planId: String, start: GeoPoint, radius: Int): RouteCandidates = PlanDecoders.routeCandidates(
+        request("plans", accessToken = accessToken, segments = listOf(planId, "route-candidates"),
+            query = mapOf("latitude" to start.latitude.toString(), "longitude" to start.longitude.toString(), "radius_m" to radius.toString())))
+    override suspend fun deleteTemplate(accessToken: String, id: String, version: Int) {
+        request("templates", "DELETE", accessToken = accessToken, expected = 204, segment = id,
+            idempotencyKey = java.util.UUID.randomUUID().toString(), query = mapOf("expected_version" to version.toString()))
+    }
 
     override suspend fun catalog(accessToken: String, planId: String, filter: CatalogFilter, cursor: String?): CatalogPage = CatalogDecoders.page(
         request("plans",accessToken=accessToken,segments=listOf(planId,"catalog"),query=mapOf("retailer_id" to filter.retailer,"category_id" to filter.category,
@@ -302,8 +351,9 @@ class AuthApi(baseUrl: String, allowLocalHttp: Boolean = false) : AuthGateway {
                 fields[it.optString("field")] = it.optString("code")
             }
         }
+        val details = error?.optJSONObject("details")?.let { d -> d.keys().asSequence().mapNotNull { key -> (d.opt(key) as? String)?.let { key to it } }.toMap() }
         return AuthFailure.Http(response.code, error?.optString("code").orEmpty(), fields,
-            response.header("Retry-After")?.toIntOrNull()?.coerceIn(1, 3600))
+            response.header("Retry-After")?.toIntOrNull()?.coerceIn(1, 3600), details ?: emptyMap())
     }
     // Auth owns this I/O policy; never log the response body (it contains credentials).
     private fun readBytesBounded(stream: java.io.InputStream): ByteArray {
@@ -312,7 +362,8 @@ class AuthApi(baseUrl: String, allowLocalHttp: Boolean = false) : AuthGateway {
         while (true) {
             val size = stream.read(buffer)
             if (size == -1) break
-            if (output.size() + size > 65536) throw AuthFailure.InvalidResponse()
+            // Still bounded; Session/History responses carry full item snapshots and exceed the old 64 KiB.
+            if (output.size() + size > 4 shl 20) throw AuthFailure.InvalidResponse()
             output.write(buffer, 0, size)
         }
         return output.toByteArray()

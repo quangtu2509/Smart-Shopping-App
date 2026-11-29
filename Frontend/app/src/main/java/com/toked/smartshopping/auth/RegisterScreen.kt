@@ -29,6 +29,8 @@ fun RegisterScreen(viewModel: RegisterViewModel, modifier: Modifier = Modifier) 
     val plans by viewModel.plans.state.collectAsStateWithLifecycle()
     val catalog by viewModel.plans.catalog.state.collectAsStateWithLifecycle()
     val list by viewModel.plans.list.state.collectAsStateWithLifecycle()
+    val session by viewModel.plans.session.state.collectAsStateWithLifecycle()
+    val route by viewModel.plans.route.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -63,7 +65,9 @@ fun RegisterScreen(viewModel: RegisterViewModel, modifier: Modifier = Modifier) 
         onProfileSave = viewModel::saveProfile, onProfileReload = viewModel::loadProfile,
         onProfileReferences = viewModel::retryProfileReferences, onProfileDialog = viewModel::profileDialog,
         plans = plans, onPlanAction = viewModel.plans::onAction, catalog = catalog, onCatalogAction = viewModel.plans.catalog::onAction,
-        list = list, onListAction = viewModel.plans.list::onAction)
+        list = list, onListAction = viewModel.plans.list::onAction,
+        session = session, onSessionAction = viewModel.plans.session::onAction,
+        route = route, onRouteAction = viewModel.plans.route::onAction)
 }
 
 @Composable
@@ -98,6 +102,10 @@ fun AuthContent(
     onCatalogAction: (CatalogAction)->Unit = {},
     list: ListUiState = ListUiState(),
     onListAction: (ListAction)->Unit = {},
+    session: SessionUiState = SessionUiState(),
+    onSessionAction: (SessionAction)->Unit = {},
+    route: RouteUiState = RouteUiState(),
+    onRouteAction: (RouteAction)->Unit = {},
 ) {
     if (state.page == AuthPage.ONBOARDING) {
         ShoppingProfileContent(state.profile, onProfileEdit, onProfileSelect, onProfileSave, onSkip,
@@ -105,6 +113,12 @@ fun AuthContent(
         return
     }
     if (state.page == AuthPage.HOME_ENTRY) {
+        SessionDialogs(session, onSessionAction)
+        if (session.open) { SessionContent(session, plans, onSessionAction, modifier); return }
+        if (route.open) {
+            RouteContent(route, onRouteAction, modifier)
+            return
+        }
         if (plans.step != PlanStep.CLOSED) {
             PlanContent(plans, onPlanAction, modifier, catalog, onCatalogAction, list, onListAction)
             return
@@ -119,6 +133,7 @@ fun AuthContent(
                 onLogout = { onLogout(false) },
                 modifier = modifier,
                 plans = plans, onPlanAction = onPlanAction,
+                session = session, onSessionAction = onSessionAction,
             )
         }
         return

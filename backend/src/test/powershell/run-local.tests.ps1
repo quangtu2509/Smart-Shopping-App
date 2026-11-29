@@ -9,11 +9,11 @@ New-Item -ItemType Directory -Path (Split-Path -Parent $script:fixtureScript) -F
 Copy-Item -LiteralPath (Join-Path $backendRoot 'scripts\run-local.ps1') -Destination $script:fixtureScript
 $script:stubPath = Join-Path (Split-Path -Parent (Split-Path -Parent $script:fixtureScript)) 'gradlew.bat'
 $script:passed = 0
-$script:names = @('GOOGLE_WEB_CLIENT_ID','SMTP_HOST','SMTP_PORT','SMTP_USERNAME','SMTP_PASSWORD','AUTH_CHALLENGE_KEY','DB_PASSWORD','CATALOGFLOW_API_KEY','CATALOGFLOW_BASE_URL')
+$script:names = @('GOOGLE_WEB_CLIENT_ID','SMTP_HOST','SMTP_PORT','SMTP_USERNAME','SMTP_PASSWORD','AUTH_CHALLENGE_KEY','DB_PASSWORD','CATALOGFLOW_API_KEY','CATALOGFLOW_BASE_URL','GEOAPIFY_API_KEY')
 function Assert-True([bool]$Condition, [string]$Label) { if (-not $Condition) { throw $Label } }
 function Reset-Fixture {
     $global:SmtpFixtureState = @{}
-    $global:SmtpFixtureState.exists = $false; $global:SmtpFixtureState.providerExists = $false; $global:SmtpFixtureState.imported = @(); $global:SmtpFixtureState.exported = $null; $global:SmtpFixtureState.prompts = @(); $global:SmtpFixtureState.senderAnswer = 'sender@example.test'
+    $global:SmtpFixtureState.exists = $false; $global:SmtpFixtureState.providerExists = $false; $global:SmtpFixtureState.mapExists = $false; $global:SmtpFixtureState.imported = @(); $global:SmtpFixtureState.exported = $null; $global:SmtpFixtureState.prompts = @(); $global:SmtpFixtureState.senderAnswer = 'sender@example.test'
     $global:SmtpFixtureState.legacyConfig = [pscustomobject]@{Sender='sender@example.test';WebClientId='fixture-client';
         Password=(ConvertTo-SecureString 'fixture-app-secret' -AsPlainText -Force);
         ChallengeKey=(ConvertTo-SecureString ([Convert]::ToBase64String((New-Object byte[] 32))) -AsPlainText -Force)}
@@ -22,6 +22,7 @@ function Reset-Fixture {
 function Test-Path {
     param([string]$LiteralPath)
     if ($LiteralPath.EndsWith('.env.catalogflow.local.xml')) { return $global:SmtpFixtureState.providerExists }
+    if ($LiteralPath.EndsWith('.env.geoapify.local.xml')) { return $global:SmtpFixtureState.mapExists }
     return $global:SmtpFixtureState.exists
 }
 function Read-Host {
@@ -40,6 +41,7 @@ function Import-Clixml {
     if ($LiteralPath.EndsWith('.env.catalogflow.local.xml')) {
         return [pscustomobject]@{BaseUrl='https://crawl-data-rosy.vercel.app';ApiKey=(ConvertTo-SecureString 'fixture-catalog-key' -AsPlainText -Force)}
     }
+    if ($LiteralPath.EndsWith('.env.geoapify.local.xml')) { return [pscustomobject]@{ApiKey=(ConvertTo-SecureString 'fixture-map-key' -AsPlainText -Force)} }
     return $global:SmtpFixtureState.legacyConfig
 }
 function Expect-Failure([scriptblock]$Action,[string]$Message) {
@@ -161,6 +163,23 @@ try {
         Expect-Failure { & $script:fixtureScript -Action CheckCatalog } 'CATALOG_PROVIDER must be'
         $script:passed++
     } finally { $env:CATALOG_PROVIDER = $previousProvider }
+
+    # Geoapify server key (ADR-0004): hidden prompt, DPAPI SecureString at rest, explicit -Replace, loaded only by Run.
+    Reset-Fixture
+    & $script:fixtureScript -Action ConfigureMap | Out-Null
+    Assert-True ($global:SmtpFixtureState.prompts.Count -eq 1 -and $global:SmtpFixtureState.exported.ApiKey -is [Security.SecureString]) 'Map key must be prompted once and stored as SecureString'
+    $script:passed++
+    Reset-Fixture; $global:SmtpFixtureState.mapExists = $true
+    Expect-Failure { & $script:fixtureScript -Action ConfigureMap } 'Add -Replace'
+    Assert-True ($global:SmtpFixtureState.prompts.Count -eq 0 -and $null -eq $global:SmtpFixtureState.exported) 'Existing map key must be kept without -Replace'
+    & $script:fixtureScript -Action ConfigureMap -Replace | Out-Null
+    Assert-True ($null -ne $global:SmtpFixtureState.exported) '-Replace must overwrite the map key'
+    $script:passed++
+    Reset-Fixture; $global:SmtpFixtureState.exists = $true; $global:SmtpFixtureState.mapExists = $true; $env:GEOAPIFY_API_KEY = $null
+    [IO.File]::WriteAllText($script:stubPath, "@echo off`r`nif not `"%GEOAPIFY_API_KEY%`"==`"fixture-map-key`" exit /b 2`r`nexit /b 0`r`n")
+    & $script:fixtureScript -Action Run | Out-Null
+    Assert-True ([string]::IsNullOrEmpty($env:GEOAPIFY_API_KEY)) 'Run must restore the map key environment'
+    $script:passed++
     Write-Output ("Passed {0} auth/provider configuration checks using fake config and a non-Gradle stub." -f $script:passed)
 } finally {
     $resolved = [IO.Path]::GetFullPath($fixtureRoot)

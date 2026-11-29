@@ -103,7 +103,7 @@ class ShoppingWrite internal constructor(c: Connection, owner: UUID, private val
     fun deletePlan(id: UUID, expected: Int) {
         val p = row(id); expect(p, expected)
         if (p.revision > 0) throw ApiFailure(409, "INVALID_STATE")
-        for (table in listOf("shopping_artifacts", "shopping_items", "shopping_plan_categories", "shopping_plan_selections"))
+        for (table in listOf("shopping_template_runs", "shopping_artifacts", "shopping_items", "shopping_plan_categories", "shopping_plan_selections"))
             execute(c, "DELETE FROM $table WHERE plan_id=?", id)
         execute(c, "DELETE FROM shopping_plans WHERE id=? AND owner_id=?", id, owner)
         audit(id, "PLAN_DELETED", p.version + 1)
@@ -241,6 +241,157 @@ class ShoppingWrite internal constructor(c: Connection, owner: UUID, private val
         if (p.status != PlanStatus.FINALIZED) throw ApiFailure(409, "INVALID_STATE")
         advance(p, PlanStatus.BUILDING_LIST, "PLAN_REOPENED")
         return plan(id)
+    }
+    /** Session start/complete keep the finalized revision CURRENT, so they move status/version without advance(). */
+    private fun planStatus(p: PlanRow, status: PlanStatus, action: String) {
+        execute(c, "UPDATE shopping_plans SET version=version+1,status=?,updated_at=? WHERE id=? AND owner_id=?", status.name, clock.instant(), p.id, owner)
+        audit(p.id, action, p.version + 1)
+    }
+    /** API-SESSION-01. Items are copied from the finalized revision, never from the live catalog. */
+    fun startSession(id: UUID, expected: Int, revision: Int, routeId: String?): SessionView {
+        val p = row(id)
+        query(c, "SELECT id FROM shopping_sessions WHERE plan_id=? AND owner_id=? AND status='IN_PROGRESS'", id, owner).use { s -> s.executeQuery().use { r ->
+            if (r.next()) throw ApiFailure(409, "INVALID_STATE", details = buildJsonObject { put("session_id", r.uuid("id").toString()) })
+        } }
+        expect(p, expected)
+        if (p.status != PlanStatus.FINALIZED || p.current != revision) throw ApiFailure(409, "INVALID_STATE")
+        // Only a READY route of this revision and Plan version may become ACTIVE; a reopened Plan has already invalidated it.
+        val route = routeId?.let { routeRun(id, parseId(it)) }
+        if (route != null && (route.result?.status != "READY" || route.result.plan_revision != revision || route.input_version != p.version))
+            throw ApiFailure(409, "INVALID_STATE", details = buildJsonObject { put("route_status", route.result?.status ?: route.status) })
+        val snapshot = revision(id, revision)
+        val sessionId = UUID.randomUUID()
+        val items = snapshot.items.map { item ->
+            val offer = item.selected_price_snapshot
+            val product = offer?.product ?: snapshot.products.find { it.id == item.product_id }
+            SessionItemSnapshot(UUID.randomUUID().toString(), item.id, item.product_id, product, item.custom_name, product?.category_id, item.offer_ref,
+                offer?.retailer_id, offer?.store_id, snapshot.stores.find { it.id == offer?.store_id }, item.quantity, item.unit, item.priority, offer,
+                ItemOutcome.PENDING, ItemOrigin.INITIAL_PLAN)
+        }
+        execute(c, "INSERT INTO shopping_sessions(id,plan_id,plan_revision,owner_id,version,status,currency,budget,initial_items,route_id) VALUES (?,?,?,?,1,'IN_PROGRESS',?,?,?::jsonb,?)",
+            sessionId, id, revision, owner, p.currency, p.budget.toBigDecimal(), shoppingJson.encodeToString(items), route?.let { UUID.fromString(it.id) })
+        route?.let { execute(c, "UPDATE shopping_artifacts SET status='ACTIVE' WHERE id=?", UUID.fromString(it.id)) }
+        items.forEach { execute(c, "INSERT INTO shopping_session_items(id,session_id,snapshot,status,origin) VALUES (?,?,?::jsonb,'PENDING','INITIAL_PLAN')",
+            UUID.fromString(it.id), sessionId, shoppingJson.encodeToString(it)) }
+        planStatus(p, PlanStatus.IN_PROGRESS, "SESSION_STARTED")
+        return session(sessionId)
+    }
+    private fun openSession(id: UUID, expected: Int): SessionRow {
+        val s = sessionRow(id, lock = true)
+        if (s.status != "IN_PROGRESS") throw ApiFailure(409, "INVALID_STATE", details = buildJsonObject { put("history_id", historyId(id)) })
+        if (s.version != expected) throw ApiFailure(409, "VERSION_CONFLICT", details = buildJsonObject { put("current_version", s.version) })
+        return s
+    }
+    /** API-SESSION-03: tick, remove and their undo. One side of every transition is PENDING; no price is asked or accepted. */
+    fun itemOutcome(sessionId: UUID, itemId: UUID, expected: Int, status: ItemOutcome): SessionView {
+        openSession(sessionId, expected)
+        val current = query(c, "SELECT status FROM shopping_session_items WHERE session_id=? AND id=?", sessionId, itemId).use { s -> s.executeQuery().use { r ->
+            if (!r.next()) throw ApiFailure(404, "RESOURCE_NOT_FOUND")
+            ItemOutcome.valueOf(r.getString(1))
+        } }
+        if (current == status) return session(sessionId)
+        val userOutcomes = setOf(ItemOutcome.PENDING, ItemOutcome.PURCHASED, ItemOutcome.REMOVED_BY_USER)
+        if (current !in userOutcomes || status !in userOutcomes || (current != ItemOutcome.PENDING && status != ItemOutcome.PENDING)) throw ApiFailure(409, "INVALID_STATE")
+        execute(c, "UPDATE shopping_session_items SET status=? WHERE session_id=? AND id=?", status.name, sessionId, itemId)
+        execute(c, "UPDATE shopping_sessions SET version=version+1 WHERE id=?", sessionId)
+        return session(sessionId)
+    }
+    /** API-SESSION-09. COMPLETED and the single History row commit together (V5 deferred trigger + UNIQUE session_id). */
+    fun completeSession(sessionId: UUID, expected: Int, confirmedSkips: List<String>): CompletionResult {
+        // Plan before Session: the same lock order as startSession.
+        val p = row(sessionRow(sessionId).planId)
+        val s = openSession(sessionId, expected)
+        val pending = sessionItems(sessionId).filter { it.status == ItemOutcome.PENDING }.map { it.id }
+        if (pending.toSet() != confirmedSkips.toSet()) throw ApiFailure(409, "PENDING_ITEMS_REQUIRE_CONFIRMATION",
+            details = buildJsonObject { put("pending_item_ids", JsonArray(pending.map(::JsonPrimitive))) })
+        execute(c, "UPDATE shopping_session_items SET status='SKIPPED_AT_COMPLETION' WHERE session_id=? AND status='PENDING'", sessionId)
+        val items = sessionItems(sessionId)
+        val total = money.sessionSummary(s.budget, s.currency, items, purchasedOnly = true)
+        val history = HistorySnapshot(UUID.randomUUID().toString(), sessionId.toString(), p.id.toString(), s.revision,
+            shoppingJson.decodeFromString(s.initialItems), items, total.selected_total, total.is_complete, total.missing_price_item_ids, s.currency,
+            clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString(), total.warnings)
+        execute(c, "INSERT INTO shopping_history(id,session_id,owner_id,payload) VALUES (?,?,?,?::jsonb)", UUID.fromString(history.id), sessionId, owner, shoppingJson.encodeToString(history))
+        execute(c, "UPDATE shopping_sessions SET version=version+1,status='COMPLETED' WHERE id=?", sessionId)
+        execute(c, "UPDATE shopping_artifacts SET status='COMPLETED' WHERE id=(SELECT route_id FROM shopping_sessions WHERE id=?)", sessionId)
+        planStatus(p, PlanStatus.COMPLETED, "SESSION_COMPLETED")
+        return CompletionResult(session(sessionId), history)
+    }
+    /** API-TEMPLATE-01: needs only. A History source copies PURCHASED items; no price or offer is carried over. */
+    fun createTemplate(name: String, planId: UUID?, historyId: UUID?): Template {
+        val title = name.trim()
+        if (title.isEmpty()) invalid("name", "REQUIRED")
+        if (title.length > 120) invalid("name", "TOO_LONG")
+        if ((planId == null) == (historyId == null)) invalid("source_plan_id", "CHOOSE_ONE_SOURCE")
+        val items = if (planId != null) records(planId, row(planId).currency).map { r ->
+            TemplateItem(UUID.randomUUID().toString(), r.item.product_id, r.item.custom_name, r.product?.name ?: r.item.custom_name ?: r.item.unit, r.item.quantity, r.item.unit, r.item.priority)
+        } else history(historyId!!).final_items.filter { it.status == ItemOutcome.PURCHASED }.map {
+            TemplateItem(UUID.randomUUID().toString(), it.product_id, it.custom_name, it.product_snapshot?.name ?: it.custom_name ?: it.unit, it.quantity, it.unit, it.priority)
+        }
+        if (items.isEmpty()) throw ApiFailure(422, "EMPTY_LIST")
+        val id = UUID.randomUUID()
+        execute(c, "INSERT INTO shopping_templates(id,owner_id,name,source_plan_id,source_history_id,items,created_at) VALUES (?,?,?,?,?,?::jsonb,?)",
+            id, owner, title, planId, historyId, shoppingJson.encodeToString(items), clock.instant())
+        return template(id)
+    }
+    /** API-TEMPLATE-04: removes only the template; its source Plan/History is untouched. */
+    fun deleteTemplate(id: UUID, expected: Int) {
+        val current = template(id).version
+        if (current != expected) throw ApiFailure(409, "VERSION_CONFLICT", details = buildJsonObject { put("current_version", current) })
+        execute(c, "DELETE FROM shopping_templates WHERE id=? AND owner_id=?", id, owner)
+    }
+    /** API-TEMPLATE-05: the Draft and its catalog job commit before any provider I/O; the template itself is not changed. */
+    fun reuseTemplate(templateId: UUID, expectedTemplateVersion: Int, input: DraftInput): TemplateReuseRun {
+        val template = template(templateId)
+        if (template.version != expectedTemplateVersion) throw ApiFailure(409, "VERSION_CONFLICT", details = buildJsonObject { put("current_version", template.version) })
+        val draft = createDraft(input)
+        val planId = UUID.fromString(draft.plan.id)
+        val queued = queueCatalogRefresh(planId, draft.plan.version)
+        val runId = UUID.randomUUID()
+        execute(c, "INSERT INTO shopping_template_runs(id,owner_id,plan_id,template_id,input_version,items,created_at) VALUES (?,?,?,?,?,?::jsonb,?)",
+            runId, owner, planId, templateId, queued.plan.version, shoppingJson.encodeToString(template.items), clock.instant())
+        return templateRun(planId, runId)
+    }
+    /** API-TEMPLATE-07: only the matches the User confirmed, each re-validated by addItem (price version, stock, context, step). */
+    fun acceptTemplateMatches(planId: UUID, expected: Int, runId: UUID, matches: List<Pair<String, ItemInput>>): PlanView {
+        val run = templateRun(planId, runId)
+        if (run.status != "SUCCEEDED") throw ApiFailure(409, "INVALID_STATE")
+        if (matches.isEmpty()) invalid("matches", "REQUIRED")
+        if (matches.map { it.first }.distinct().size != matches.size) invalid("matches", "DUPLICATE_ITEM")
+        var version = expected
+        for ((itemId, input) in matches) {
+            val item = run.items.find { it.id == itemId } ?: invalid("matches", "UNKNOWN_TEMPLATE_ITEM")
+            // EXACT only: the chosen offer must be for the template's own product.
+            if (item.product_id == null || selected(input.offer_ref ?: invalid("matches", "OFFER_REQUIRED")).product?.id != item.product_id) invalid("matches", "NOT_EXACT_MATCH")
+            version = addItem(planId, version, input.copy(priority = item.priority)).plan.version
+        }
+        return plan(planId)
+    }
+    /**
+     * API-ROUTE-01 commit, after the map I/O finished outside any transaction. The Plan must still be the same version/revision,
+     * otherwise the computed route is stale and nothing is stored.
+     */
+    fun saveRoute(id: UUID, expected: Int, revision: Int, start: Coordinate, mode: String,
+        planned: com.toked.smartshopping.backend.map.PlannedRoute?, failure: Pair<String, List<String>>?, skipped: List<String> = emptyList()): RouteRun {
+        val p = row(id); expect(p, expected)
+        if (p.status != PlanStatus.FINALIZED || p.current != revision) throw ApiFailure(409, "INVALID_STATE")
+        val runId = UUID.randomUUID(); val now = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MILLIS)
+        execute(c, "INSERT INTO shopping_artifacts(id,plan_id,input_version,kind,status) VALUES (?,?,?,'ROUTE',?)", runId, id, p.version, if (planned == null) "FAILED" else "READY")
+        val view = planned?.let { route ->
+            val missing = route.missingRetailerIds
+            RouteView(runId.toString(), id.toString(), revision, "READY", mode, start,
+                route.stops.mapIndexed { index, stop -> RouteStop(UUID.randomUUID().toString(), index + 1, stop.candidate.retailerId, stop.candidate.storeId,
+                    stop.candidate.name, stop.candidate.address, stop.candidate.location, stop.candidate.source, stop.leg.distanceMeters, stop.leg.durationSeconds) },
+                route.line.geometry, route.line.distanceMeters, route.line.durationSeconds, missing,
+                listOfNotNull(ShoppingWarning("STORE_NOT_ON_ROUTE", "Chưa tìm thấy chi nhánh cho một số nơi mua; các món đó vẫn có trong danh sách.", missing).takeIf { missing.isNotEmpty() },
+                    ShoppingWarning("STORE_SKIPPED", "Bạn đã bỏ qua một số nơi mua; các món đó vẫn có trong danh sách.", skipped).takeIf { skipped.isNotEmpty() },
+                    ShoppingWarning("ESTIMATED_TIME", "Thời gian là ước lượng, không tính tình trạng giao thông hiện tại.")),
+                listOf(StoreAttribution("© OpenStreetMap contributors", "https://www.openstreetmap.org/copyright"),
+                    StoreAttribution("Powered by Geoapify", "https://www.geoapify.com/")), now.toString())
+        }
+        execute(c, "INSERT INTO shopping_routes(id,plan_id,owner_id,plan_revision,payload,error_code,missing_retailer_ids,created_at) VALUES (?,?,?,?,?::jsonb,?,?::jsonb,?)",
+            runId, id, owner, revision, view?.let { shoppingJson.encodeToString(it) }, failure?.first,
+            shoppingJson.encodeToString(planned?.missingRetailerIds ?: failure?.second.orEmpty()), now)
+        return routeRun(id, runId)
     }
     /** Dependency marker only; no optimization/routing provider is executed here. */
     fun registerArtifact(id: UUID, expected: Int, kind: String, status: String): UUID {

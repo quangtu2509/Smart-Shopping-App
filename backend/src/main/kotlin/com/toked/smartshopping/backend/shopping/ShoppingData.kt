@@ -28,6 +28,7 @@ class ShoppingData(private val db: Database, private val auth: AuthService, priv
             throw ApiFailure(400, "MALFORMED_REQUEST")
         // A replay still has to pass current resource ownership, before looking at its cached response.
         if (request.path.startsWith("/plans/")) read.plan(parseId(request.path.split('/')[2]))
+        if (request.path.startsWith("/shopping-sessions/")) read.sessionRow(parseId(request.path.split('/')[2]))
         if (request.key.isBlank()) throw ApiFailure(400, "IDEMPOTENCY_KEY_REQUIRED")
         if (request.key.length > 200) invalid("Idempotency-Key", "TOO_LONG")
         val hash = Security().digest(canonical(buildJsonObject { put("body", request.body); put("query", request.query) }).toString())
@@ -114,18 +115,178 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
         pageLimit(limit)
         if (status != null && PlanStatus.entries.none { it.name == status }) invalid("status", "INVALID_ENUM")
         val token = ShoppingCursor(listOf(owner.toString(), "plans", status), cursor)
-        val after = token.after?.let {
-            val pieces = it.split('|')
-            if (pieces.size != 2) throw ApiFailure(400, "INVALID_CURSOR")
-            try { Instant.parse(pieces[0]) to UUID.fromString(pieces[1]) }
-            catch (_: java.time.format.DateTimeParseException) { throw ApiFailure(400, "INVALID_CURSOR") }
-            catch (_: IllegalArgumentException) { throw ApiFailure(400, "INVALID_CURSOR") }
-        }
+        val after = timeCursor(token.after)
         val ids = query(c, "SELECT id FROM shopping_plans WHERE owner_id=? AND (?::text IS NULL OR status=?) AND (?::timestamptz IS NULL OR (created_at,id)<(?::timestamptz,?::uuid)) ORDER BY created_at DESC,id DESC LIMIT ?",
             owner, status, status, after?.first, after?.first, after?.second, limit + 1).use { s -> s.executeQuery().use { r -> buildList { while (r.next()) add(r.uuid("id")) } } }
         val items = ids.take(limit).map { plan(it).plan }
         return Page(items, if (ids.size > limit) token.next("${items.last().created_at}|${items.last().id}") else null)
     }
+    /** "<timestamp>|<uuid>" keyset position shared by the newest-first lists. */
+    private fun timeCursor(value: String?): Pair<Instant, UUID>? = value?.let {
+        val pieces = it.split('|')
+        if (pieces.size != 2) throw ApiFailure(400, "INVALID_CURSOR")
+        try { Instant.parse(pieces[0]) to UUID.fromString(pieces[1]) }
+        catch (_: java.time.format.DateTimeParseException) { throw ApiFailure(400, "INVALID_CURSOR") }
+        catch (_: IllegalArgumentException) { throw ApiFailure(400, "INVALID_CURSOR") }
+    }
+    internal data class SessionRow(val id: UUID, val planId: UUID, val revision: Int, val version: Int, val status: String,
+        val currency: String, val budget: String, val initialItems: String)
+    internal fun sessionRow(id: UUID, lock: Boolean = false): SessionRow =
+        query(c, "SELECT * FROM shopping_sessions WHERE id=? AND owner_id=?" + if (lock) " FOR UPDATE" else "", id, owner).use { s -> s.executeQuery().use { r ->
+            if (!r.next()) throw ApiFailure(404, "RESOURCE_NOT_FOUND")
+            SessionRow(id, r.uuid("plan_id"), r.getInt("plan_revision"), r.getInt("version"), r.getString("status"), r.getString("currency"),
+                r.getBigDecimal("budget").toPlainString(), r.getString("initial_items"))
+        } }
+    /** The snapshot column is immutable; only the outcome column moves. */
+    internal fun sessionItems(id: UUID): List<SessionItemSnapshot> = query(c, "SELECT snapshot,status FROM shopping_session_items WHERE session_id=? ORDER BY id", id).use { s ->
+        s.executeQuery().use { r -> buildList {
+            while (r.next()) add(shoppingJson.decodeFromString<SessionItemSnapshot>(r.getString(1)).copy(status = ItemOutcome.valueOf(r.getString(2))))
+        } }
+    }
+    internal fun historyId(sessionId: UUID): String? = query(c, "SELECT id FROM shopping_history WHERE session_id=? AND owner_id=?", sessionId, owner).use { s ->
+        s.executeQuery().use { r -> if (r.next()) r.uuid("id").toString() else null }
+    }
+    /** API-SESSION-02. Active budget = PENDING + PURCHASED; purchased_total = PURCHASED only; a missing price is never 0. */
+    fun session(id: UUID): SessionView {
+        val s = sessionRow(id); val items = sessionItems(id)
+        val active = money.sessionSummary(s.budget, s.currency, items)
+        val purchased = money.sessionSummary(s.budget, s.currency, items, purchasedOnly = true)
+        val route = sessionRoute(id)?.let { shoppingJson.encodeToJsonElement(it).jsonObject }
+        return SessionView(id.toString(), s.version, s.planId.toString(), s.revision, s.status, items, route, active, purchased.selected_total,
+            purchased.is_complete, purchased.missing_price_item_ids, historyId(id), active.warnings)
+    }
+    /** API-HISTORY-02: the stored snapshot, never re-hydrated from current prices. */
+    fun history(id: UUID): HistorySnapshot = query(c, "SELECT payload FROM shopping_history WHERE id=? AND owner_id=?", id, owner).use { s -> s.executeQuery().use { r ->
+        if (!r.next()) throw ApiFailure(404, "RESOURCE_NOT_FOUND")
+        shoppingJson.decodeFromString(r.getString(1))
+    } }
+    /** API-HISTORY-01, newest first. completed_at is written with millisecond precision, so the cursor compares exactly. */
+    internal fun histories(from: String?, to: String?, limit: Int, cursor: String?): Page<HistorySnapshot> {
+        pageLimit(limit)
+        fun time(value: String?, field: String) = value?.let { try { Instant.parse(it) } catch (_: java.time.format.DateTimeParseException) { invalid(field, "INVALID_TIMESTAMP") } }
+        val start = time(from, "from"); val end = time(to, "to")
+        val token = ShoppingCursor(listOf(owner.toString(), "histories", from, to), cursor)
+        val after = timeCursor(token.after)
+        val rows = query(c, """SELECT payload FROM shopping_history WHERE owner_id=?
+            AND (?::timestamptz IS NULL OR (payload->>'completed_at')::timestamptz>=?) AND (?::timestamptz IS NULL OR (payload->>'completed_at')::timestamptz<=?)
+            AND (?::timestamptz IS NULL OR ((payload->>'completed_at')::timestamptz,id)<(?::timestamptz,?::uuid))
+            ORDER BY (payload->>'completed_at')::timestamptz DESC,id DESC LIMIT ?""",
+            owner, start, start, end, end, after?.first, after?.first, after?.second, limit + 1).use { s -> s.executeQuery().use { r -> buildList {
+                while (r.next()) add(shoppingJson.decodeFromString<HistorySnapshot>(r.getString(1)))
+            } } }
+        val items = rows.take(limit)
+        return Page(items, if (rows.size > limit) token.next("${items.last().completed_at}|${items.last().id}") else null)
+    }
+    private fun template(r: java.sql.ResultSet) = Template(r.uuid("id").toString(), r.getInt("version"), r.getString("name"),
+        r.getObject("source_plan_id")?.toString(), r.getObject("source_history_id")?.toString(),
+        shoppingJson.decodeFromString(r.getString("items")), r.instant("created_at").toString())
+    /** API-TEMPLATE-03. */
+    fun template(id: UUID): Template = query(c, "SELECT * FROM shopping_templates WHERE id=? AND owner_id=?", id, owner).use { s -> s.executeQuery().use { r ->
+        if (!r.next()) throw ApiFailure(404, "RESOURCE_NOT_FOUND")
+        template(r)
+    } }
+    /** API-TEMPLATE-02, newest first. */
+    internal fun templates(q: String?, limit: Int, cursor: String?): Page<Template> {
+        pageLimit(limit); searchQuery(q)
+        val token = ShoppingCursor(listOf(owner.toString(), "templates", q), cursor)
+        val after = timeCursor(token.after)
+        val rows = query(c, """SELECT * FROM shopping_templates WHERE owner_id=? AND (?::text IS NULL OR position(lower(?) in lower(name))>0)
+            AND (?::timestamptz IS NULL OR (created_at,id)<(?::timestamptz,?::uuid)) ORDER BY created_at DESC,id DESC LIMIT ?""",
+            owner, q, q, after?.first, after?.first, after?.second, limit + 1).use { s -> s.executeQuery().use { r -> buildList { while (r.next()) add(template(r)) } } }
+        val items = rows.take(limit)
+        return Page(items, if (rows.size > limit) token.next("${items.last().created_at}|${items.last().id}") else null)
+    }
+    /**
+     * API-TEMPLATE-06. Status follows the new Plan's catalog refresh; matching reads the refreshed cache in the Plan's context.
+     * Only the same product is EXACT; custom-name needs and products not offered here stay MISSING (never priced as 0).
+     */
+    fun templateRun(planId: UUID, runId: UUID): TemplateReuseRun {
+        val (input, items, created) = query(c, "SELECT input_version,items,created_at FROM shopping_template_runs WHERE id=? AND plan_id=? AND owner_id=?", runId, planId, owner).use { s ->
+            s.executeQuery().use { r ->
+                if (!r.next()) throw ApiFailure(404, "RESOURCE_NOT_FOUND")
+                Triple(r.getInt("input_version"), shoppingJson.decodeFromString<List<TemplateItem>>(r.getString("items")), r.instant("created_at"))
+            }
+        }
+        val plan = plan(planId).plan
+        val (status, result, error) = when (plan.catalog_status) {
+            CatalogStatus.LOADING -> Triple("RUNNING", null, null)
+            CatalogStatus.FAILED -> Triple("FAILED", null, RunError("CATALOG_UNAVAILABLE", "Chưa tải được sản phẩm của nơi mua. Mở kế hoạch để thử tải lại."))
+            else -> {
+                val retailers = plan.selections.mapNotNull { it.retailer_id }.distinct()
+                val matches = items.map { item ->
+                    val offers = item.product_id?.let { productId -> exactOffers(productId, retailers, plan.category_ids, plan.currency) }.orEmpty()
+                    if (offers.isEmpty()) TemplateMatch(item.id, MatchType.MISSING, emptyList(), false) else TemplateMatch(item.id, MatchType.EXACT, offers, false)
+                }
+                val missing = matches.filter { it.match_type == MatchType.MISSING }.map { it.template_item_id }
+                Triple("SUCCEEDED", TemplateReuseResult(plan, matches, listOfNotNull(ShoppingWarning("TEMPLATE_ITEMS_MISSING",
+                    "Một số món trong mẫu chưa có ở nơi mua và nhóm hàng đã chọn; hãy tìm trong danh mục.", missing).takeIf { missing.isNotEmpty() })), null)
+            }
+        }
+        return TemplateReuseRun(runId.toString(), resource_id = planId.toString(), status = status, input_version = input, result = result, error = error,
+            created_at = created.toString(), expires_at = created.plusSeconds(86400).toString(), items = items)
+    }
+    /** Same visibility rules as the catalog page: active entries in the Plan's retailers/categories, legacy price scope hidden. */
+    private fun exactOffers(productId: String, retailers: List<String>, categories: List<String>, currency: String): List<Offer> =
+        query(c, """SELECT o.payload,p.payload AS product FROM catalog_entries e JOIN shopping_offers o ON o.kind='CATALOG' AND o.id=e.offer_id
+            JOIN shopping_products p ON p.id=o.product_id WHERE e.active AND o.product_id=? AND e.retailer_id=ANY(?::text[]) AND e.category_ids && ?::text[]
+            AND o.currency=? ORDER BY o.id""", productId, c.createArrayOf("text", retailers.toTypedArray()), c.createArrayOf("text", categories.toTypedArray()), currency).use { s ->
+            s.executeQuery().use { r -> buildList {
+                while (r.next()) {
+                    var offer = shoppingJson.decodeFromString<Offer>(r.getString(1)).copy(product = shoppingJson.decodeFromString<Product>(r.getString(2)))
+                    if (!offer.version.startsWith("cf_price2_")) offer = offer.copy(price = null)
+                    if (offer.stock_status != StockStatus.OUT_OF_STOCK) add(offer)
+                }
+            } }.sortedWith(compareBy(nullsLast()) { it.price?.toBigDecimal() })
+        }
+    /**
+     * API-ROUTE-01 input, read before any map I/O. Stops come from the finalized allocation (custom items have no place and stay
+     * checklist-only). A retailer-wide allocation is searched by name; a placed point or a Plan branch with coordinates is kept as is.
+     */
+    /** `expected`/`revision` null = the read-only candidates call, which only needs the current finalized revision. Skipped retailers are left out. */
+    internal fun routeTargets(planId: UUID, expected: Int?, revision: Int?, manual: Map<String, ChosenStop>, skipped: Set<String> = emptySet()): List<com.toked.smartshopping.backend.map.StopTarget> {
+        val p = row(planId)
+        if (expected != null && p.version != expected) throw ApiFailure(409, "VERSION_CONFLICT", details = buildJsonObject { put("current_version", p.version) })
+        if (p.status != PlanStatus.FINALIZED || p.current == null || (revision != null && p.current != revision)) throw ApiFailure(409, "INVALID_STATE")
+        val snapshot = revision(planId, p.current)
+        val all = snapshot.allocations.mapNotNull { it.retailer_id ?: snapshot.stores.find { s -> s.id == it.store_id }?.retailer_id }.distinct()
+        if (!all.containsAll(manual.keys)) invalid("manual_stops", "OUTSIDE_PLAN_CONTEXT")
+        if (!all.containsAll(skipped)) invalid("skipped_retailer_ids", "OUTSIDE_PLAN_CONTEXT")
+        if (manual.keys.any { it in skipped }) invalid("skipped_retailer_ids", "CHOSEN_AND_SKIPPED")
+        val retailers = all - skipped
+        if (retailers.isEmpty()) throw ApiFailure(422, "NO_ROUTE_STOPS")
+        return retailers.map { id ->
+            val name = query(c, "SELECT name FROM shopping_retailers WHERE id=?", id).use { s -> s.executeQuery().use { r -> if (r.next()) r.getString(1) else id } }
+            val branch = snapshot.allocations.firstNotNullOfOrNull { a -> snapshot.stores.find { it.id == a.store_id && it.retailer_id == id && it.location != null } }
+            val fixed = manual[id]?.let { com.toked.smartshopping.backend.map.StopCandidate(id, null, it.name ?: name, it.address, it.location,
+                    it.placeId?.let { place -> "GEOAPIFY:$place" } ?: "MANUAL") }
+                ?: branch?.let { com.toked.smartshopping.backend.map.StopCandidate(id, it.id, it.name, it.address, it.location!!, "PLAN_STORE") }
+            com.toked.smartshopping.backend.map.StopTarget(id, name, fixed)
+        }
+    }
+    /** API-ROUTE-02. Lifecycle is the artifact status; the stored view is re-labelled with it. */
+    fun routeRun(planId: UUID, runId: UUID): RouteRun = query(c, """SELECT r.payload,r.error_code,r.missing_retailer_ids,r.created_at,a.status,a.input_version
+        FROM shopping_routes r JOIN shopping_artifacts a ON a.id=r.id WHERE r.id=? AND r.plan_id=? AND r.owner_id=?""", runId, planId, owner).use { s ->
+        s.executeQuery().use { r ->
+            if (!r.next()) throw ApiFailure(404, "RESOURCE_NOT_FOUND")
+            val status = r.getString("status"); val created = r.instant("created_at")
+            val view = r.getString("payload")?.let { shoppingJson.decodeFromString<RouteView>(it).copy(status = status) }
+            val code = r.getString("error_code")
+            val runStatus = when { status == "INVALIDATED" -> "INVALIDATED"; view == null -> "FAILED"; else -> "SUCCEEDED" }
+            val error = code?.let { RunError(it, when (it) {
+                "NO_STORE_FOUND" -> "Không tìm thấy chi nhánh gần điểm xuất phát. Chạm lên bản đồ để đặt vị trí cửa hàng."
+                "ROUTE_UNAVAILABLE" -> "Không tìm được đường đi qua các cửa hàng. Danh sách mua vẫn dùng được."
+                else -> "Chưa kết nối được dịch vụ bản đồ. Thử lại sau; danh sách mua vẫn dùng được."
+            }) }
+            RouteRun(runId.toString(), resource_id = planId.toString(), status = runStatus, input_version = r.getInt("input_version"),
+                result = view.takeIf { runStatus == "SUCCEEDED" }, error = error,
+                missing_retailer_ids = shoppingJson.decodeFromString(r.getString("missing_retailer_ids")),
+                created_at = created.toString(), expires_at = created.plusSeconds(86400).toString())
+        }
+    }
+    internal fun sessionRoute(sessionId: UUID): RouteView? = query(c, """SELECT r.payload,a.status FROM shopping_sessions s JOIN shopping_routes r ON r.id=s.route_id
+        JOIN shopping_artifacts a ON a.id=r.id WHERE s.id=? AND s.owner_id=?""", sessionId, owner).use { s -> s.executeQuery().use { r ->
+        if (r.next()) shoppingJson.decodeFromString<RouteView>(r.getString(1)).copy(status = r.getString(2)) else null
+    } }
     internal fun storedStores(bbox: String?, q: String?, retailers: String?, limit: Int, cursor: String?): StoredMapPage {
         pageLimit(limit); searchQuery(q)
         // Without bbox the list is not geographic: it also returns branches that have no coordinates yet.

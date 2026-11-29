@@ -69,17 +69,21 @@ suspend fun main(args: Array<String>) {
         val service = AuthService(db, policy = policy)
         val flows = AuthFlows(db, service, mailer, GoogleTokenVerifier(googleClientId), challengeKey)
         val catalog = CatalogProviders.fromEnvironment()
+        // Without GEOAPIFY_API_KEY the route endpoint answers 503 MAP_PROVIDER_UNCONFIGURED; the checklist still works.
+        val map = com.toked.smartshopping.backend.map.GeoapifyConfig.fromEnvironment()?.let { com.toked.smartshopping.backend.map.GeoapifyClient(it) }
         try {
             embeddedServer(Netty, host = System.getenv("HTTP_HOST") ?: "127.0.0.1",
-                port = number("HTTP_PORT",8080).toInt()) { authModule(service, flows, catalog?.provider) }.start(wait = true)
-        } finally { catalog?.close() }
+                port = number("HTTP_PORT",8080).toInt()) { authModule(service, flows, catalog?.provider, map) }.start(wait = true)
+        } finally { catalog?.close(); map?.close() }
     } finally { db.close() }
 }
 
-fun Application.authModule(service: AuthService, flows: AuthFlows? = null, catalog: CatalogProvider? = null) {
+fun Application.authModule(service: AuthService, flows: AuthFlows? = null, catalog: CatalogProvider? = null,
+    map: com.toked.smartshopping.backend.map.MapProvider? = null) {
     if (catalog != null) attributes.put(catalogProviderKey, catalog)
     val profiles = service.shoppingProfiles()
     val plans = service.shoppingPlans()
+    val planner = map?.let { com.toked.smartshopping.backend.map.RoutePlanner(it) }
     val products = service.productService(catalog)
     fun extended() = flows ?: throw ApiFailure(503, "AUTH_PROVIDER_UNCONFIGURED")
     install(ContentNegotiation) { json(wireJson) }
@@ -299,6 +303,106 @@ fun Application.authModule(service: AuthService, flows: AuthFlows? = null, catal
                 val access = bearer(call)
                 val b = body(call, setOf("expected_version"), stringsOnly = false)
                 val result = withContext(Dispatchers.IO) { plans.reopen(access, call.parameters["plan_id"]!!, call.request.headers["Idempotency-Key"], b) }
+                call.respond(Envelope(result.data, meta(call)))
+            }
+            post("/plans/{plan_id}/route-runs") {
+                val access = bearer(call)
+                val b = body(call, setOf("expected_version", "plan_revision", "start_location"), setOf("travel_mode", "manual_stops", "skipped_retailer_ids"), stringsOnly = false)
+                val result = plans.createRoute(access, call.parameters["plan_id"]!!, call.request.headers["Idempotency-Key"], b, planner)
+                result.location?.let { call.response.header(HttpHeaders.Location, it) }
+                call.respond(HttpStatusCode.Accepted, Envelope(result.data, meta(call)))
+            }
+            get("/plans/{plan_id}/route-candidates") {
+                val p = call.request.queryParameters
+                if ((p.names() - setOf("latitude", "longitude", "radius_m")).isNotEmpty()) throw ApiFailure(400, "UNKNOWN_FIELD")
+                val result = plans.routeCandidates(bearer(call), call.parameters["plan_id"]!!, p["latitude"], p["longitude"], p["radius_m"], planner)
+                call.respond(Envelope(result, meta(call)))
+            }
+            get("/plans/{plan_id}/route-runs/{run_id}") {
+                val result = withContext(Dispatchers.IO) { plans.routeRun(bearer(call), call.parameters["plan_id"]!!, call.parameters["run_id"]!!) }
+                call.respond(Envelope(result, meta(call)))
+            }
+            post("/plans/{plan_id}/shopping-sessions") {
+                val access = bearer(call)
+                val b = body(call, setOf("expected_version", "plan_revision"), setOf("route_id"), stringsOnly = false)
+                val result = withContext(Dispatchers.IO) { plans.startSession(access, call.parameters["plan_id"]!!, call.request.headers["Idempotency-Key"], b) }
+                result.location?.let { call.response.header(HttpHeaders.Location, it) }
+                call.respond(HttpStatusCode.Created, Envelope(result.data, meta(call)))
+            }
+            get("/shopping-sessions/{session_id}") {
+                val result = withContext(Dispatchers.IO) { plans.session(bearer(call), call.parameters["session_id"]!!) }
+                call.respond(Envelope(result, meta(call)))
+            }
+            patch("/shopping-sessions/{session_id}/items/{session_item_id}/outcome") {
+                val access = bearer(call)
+                val b = body(call, setOf("expected_version", "status"), stringsOnly = false)
+                val result = withContext(Dispatchers.IO) { plans.itemOutcome(access, call.parameters["session_id"]!!, call.parameters["session_item_id"]!!,
+                    call.request.headers["Idempotency-Key"], b) }
+                call.respond(Envelope(result.data, meta(call)))
+            }
+            post("/shopping-sessions/{session_id}/complete") {
+                val access = bearer(call)
+                val b = body(call, setOf("expected_version", "confirmed_skip_pending_ids"), stringsOnly = false)
+                val result = withContext(Dispatchers.IO) { plans.completeSession(access, call.parameters["session_id"]!!, call.request.headers["Idempotency-Key"], b) }
+                call.respond(Envelope(result.data, meta(call)))
+            }
+            get("/histories") {
+                val p = call.request.queryParameters
+                if ((p.names() - setOf("from", "to", "limit", "cursor")).isNotEmpty()) throw ApiFailure(400, "UNKNOWN_FIELD")
+                val result = withContext(Dispatchers.IO) { plans.histories(bearer(call), p["from"], p["to"], queryLimit(call), p["cursor"]) }
+                call.respond(Envelope(result, meta(call)))
+            }
+            get("/histories/{history_id}") {
+                val result = withContext(Dispatchers.IO) { plans.history(bearer(call), call.parameters["history_id"]!!) }
+                call.respond(Envelope(result, meta(call)))
+            }
+            post("/templates") {
+                val access = bearer(call)
+                val b = body(call, setOf("name"), setOf("source_plan_id", "source_history_id"), stringsOnly = false)
+                val result = withContext(Dispatchers.IO) { plans.createTemplate(access, call.request.headers["Idempotency-Key"], b) }
+                result.location?.let { call.response.header(HttpHeaders.Location, it) }
+                call.respond(HttpStatusCode.Created, Envelope(result.data, meta(call)))
+            }
+            get("/templates") {
+                val p = call.request.queryParameters
+                if ((p.names() - setOf("q", "limit", "cursor")).isNotEmpty()) throw ApiFailure(400, "UNKNOWN_FIELD")
+                val result = withContext(Dispatchers.IO) { plans.templates(bearer(call), p["q"], queryLimit(call), p["cursor"]) }
+                call.respond(Envelope(result, meta(call)))
+            }
+            get("/templates/{template_id}") {
+                val result = withContext(Dispatchers.IO) { plans.template(bearer(call), call.parameters["template_id"]!!) }
+                call.respond(Envelope(result, meta(call)))
+            }
+            delete("/templates/{template_id}") {
+                val p = call.request.queryParameters
+                if ((p.names() - setOf("expected_version")).isNotEmpty()) throw ApiFailure(400, "UNKNOWN_FIELD")
+                val access = bearer(call)
+                withContext(Dispatchers.IO) { plans.deleteTemplate(access, call.parameters["template_id"]!!, call.request.headers["Idempotency-Key"], p["expected_version"]) }
+                call.respond(HttpStatusCode.NoContent)
+            }
+            post("/templates/{template_id}/reuse") {
+                val access = bearer(call)
+                val b = body(call, setOf("expected_template_version", "budget", "currency", "selections", "category_ids"), stringsOnly = false)
+                val result = withContext(Dispatchers.IO) { plans.reuseTemplate(access, call.parameters["template_id"]!!, call.request.headers["Idempotency-Key"], b) }
+                val run = result.data.jsonObject
+                // A replay finds the job already done or leased; refresh() then returns without new work.
+                val ticket = CatalogTicket(run.getValue("resource_id").jsonPrimitive.content, run.getValue("input_version").jsonPrimitive.int)
+                this@authModule.launch { products.refresh(ticket) }
+                result.location?.let { call.response.header(HttpHeaders.Location, it) }
+                call.respond(HttpStatusCode.Accepted, Envelope(result.data, meta(call)))
+            }
+            get("/plans/{plan_id}/template-reuse-runs/{run_id}") {
+                val access = bearer(call)
+                val id = call.parameters["plan_id"]!!
+                val result = withContext(Dispatchers.IO) { plans.templateRun(access, id, call.parameters["run_id"]!!) }
+                // Polling resumes an interrupted catalog job, like GET catalog does.
+                products.pending(access, id)?.let { ticket -> this@authModule.launch { products.refresh(ticket) } }
+                call.respond(Envelope(result, meta(call)))
+            }
+            post("/plans/{plan_id}/template-matches/accept") {
+                val access = bearer(call)
+                val b = body(call, setOf("expected_version", "run_id", "matches"), stringsOnly = false)
+                val result = withContext(Dispatchers.IO) { plans.acceptTemplateMatches(access, call.parameters["plan_id"]!!, call.request.headers["Idempotency-Key"], b) }
                 call.respond(Envelope(result.data, meta(call)))
             }
             get("/plans/{plan_id}/catalog") {

@@ -17,7 +17,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        // Release blocks screenshots/recording of credentials and OTP; debug allows it so Android Studio can mirror a real device.
+        if (!BuildConfig.DEBUG) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         val authApi = AuthApi(BuildConfig.AUTH_API_BASE_URL, allowLocalHttp = BuildConfig.DEBUG)
         val sessionStore = SecureSessionStore(applicationContext)
         val factory = object : ViewModelProvider.Factory {

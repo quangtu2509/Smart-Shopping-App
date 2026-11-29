@@ -12,6 +12,10 @@ android {
     defaultConfig {
         applicationId = "com.toked.smartshopping"
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"803153983048-beki7emtkn0ph45sjm5bs4emud5mkn1o.apps.googleusercontent.com\"")
+        // Geoapify tile key (ADR-0004): public by nature since it ships in the APK; set it in ~/.gradle/gradle.properties, never in the repo.
+        val tileKey = providers.gradleProperty("smartShoppingGeoapifyTileKey").orElse("").get()
+        require(tileKey.matches(Regex("[A-Za-z0-9]*"))) { "smartShoppingGeoapifyTileKey must be alphanumeric" }
+        buildConfigField("String", "GEOAPIFY_TILE_KEY", "\"$tileKey\"")
         minSdk = 26
         targetSdk = 36
         versionCode = 1
@@ -51,6 +55,7 @@ android {
 }
 
 dependencies {
+    implementation(libs.maplibre.android)
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
     implementation(libs.androidx.credentials)

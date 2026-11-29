@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('Configure','Run','CheckCatalog','SyncCatalog')][string]$Action = 'Run',
+    [ValidateSet('Configure','ConfigureMap','Run','CheckCatalog','SyncCatalog')][string]$Action = 'Run',
+    [switch]$Replace,
     [Alias('Sender')][string]$SenderEmail = '',
     [string]$WebClientId = '803153983048-beki7emtkn0ph45sjm5bs4emud5mkn1o.apps.googleusercontent.com'
 )
@@ -36,6 +37,28 @@ function Import-CatalogFlowEnvironment {
         $env:CATALOGFLOW_BASE_URL = $providerConfig.BaseUrl
         $env:CATALOGFLOW_API_KEY = Get-SecretText $providerConfig.ApiKey
     } finally { $providerConfig.ApiKey.Dispose() }
+}
+
+$mapPath = Join-Path $backendRoot '.env.geoapify.local.xml'
+function Import-MapEnvironment {
+    # Server-side Geoapify key (ADR-0004). An explicit process value wins; the key is never printed.
+    if (-not [string]::IsNullOrWhiteSpace($env:GEOAPIFY_API_KEY)) { return }
+    if (-not (Test-Path -LiteralPath $mapPath)) { return }
+    try { $mapConfig = Import-Clixml -LiteralPath $mapPath }
+    catch { throw 'Cannot load Geoapify configuration. Use the Windows user that configured it.' }
+    if ($mapConfig.ApiKey -isnot [Security.SecureString] -or $mapConfig.ApiKey.Length -eq 0) {
+        throw 'Invalid local Geoapify configuration. Run run-local.ps1 -Action ConfigureMap -Replace.'
+    }
+    try { $env:GEOAPIFY_API_KEY = Get-SecretText $mapConfig.ApiKey } finally { $mapConfig.ApiKey.Dispose() }
+}
+
+if ($Action -eq 'ConfigureMap') {
+    if ((Test-Path -LiteralPath $mapPath) -and -not $Replace) { throw 'Geoapify configuration exists. Add -Replace to overwrite it.' }
+    $mapKey = Read-Host 'Geoapify backend-server API key (hidden)' -AsSecureString
+    if ($mapKey.Length -eq 0) { throw 'API key is required.' }
+    [PSCustomObject]@{ApiKey=$mapKey} | Export-Clixml -LiteralPath $mapPath -Encoding UTF8
+    Write-Output 'Saved Geoapify server key with Windows DPAPI for the current user. Do not share this file.'
+    return
 }
 
 # CATALOG_PROVIDER=crawldata uses the keyless local CrawlData service (CRAWLDATA_BASE_URL); unset keeps CatalogFlow.
@@ -91,11 +114,12 @@ if ($Action -eq 'Configure') {
 }
 if (-not (Test-Path -LiteralPath $privatePath)) { throw 'Run this script with -Action Configure first.' }
 $config = Import-Clixml -LiteralPath $privatePath
-$names = @('GOOGLE_WEB_CLIENT_ID','SMTP_HOST','SMTP_PORT','SMTP_USERNAME','SMTP_PASSWORD','AUTH_CHALLENGE_KEY','DB_PASSWORD','CATALOGFLOW_API_KEY','CATALOGFLOW_BASE_URL')
+$names = @('GOOGLE_WEB_CLIENT_ID','SMTP_HOST','SMTP_PORT','SMTP_USERNAME','SMTP_PASSWORD','AUTH_CHALLENGE_KEY','DB_PASSWORD','CATALOGFLOW_API_KEY','CATALOGFLOW_BASE_URL','GEOAPIFY_API_KEY')
 $previous = @{}
 foreach ($name in $names) { $previous[$name] = [Environment]::GetEnvironmentVariable($name,'Process') }
 try {
     if ($catalogProvider -eq 'catalogflow') { Import-CatalogFlowEnvironment }
+    Import-MapEnvironment
     $env:GOOGLE_WEB_CLIENT_ID = $config.WebClientId
     $env:SMTP_HOST = 'smtp.gmail.com'
     $env:SMTP_PORT = '587'

@@ -293,6 +293,94 @@ class CatalogServiceTest {
             assertEquals("EMPTY_LIST",code(send(HttpMethod.Post,"/finalization-reviews","""{"expected_version":${version(view)}}""")))
         }
     }
+    /** TEMPLATE-02: reuse creates a new Draft, refreshes its catalog, matches only the same product, and adds only confirmed matches. */
+    @Test fun templateReuseCreatesDraftMatchesExactProductsAndAcceptsConfirmedOnes(): Unit = runBlocking {
+        val plans = auth.shoppingPlans()
+        products.refresh(products.ticket(refresh()))
+        val offer = products.catalog(token,planId,CatalogFilter()).items.first { it.price!=null }
+        val unpriced = products.catalog(token,planId,CatalogFilter()).items.first { it.price==null }
+        var view = Json.decodeFromJsonElement<PlanView>(plans.addItem(token,planId,"add-1",obj("""{"expected_version":3,"quantity":"2","priority":"ESSENTIAL","offer_ref":{"kind":"CATALOG","id":"${offer.ref.id}"},"expected_offer_version":"${offer.version}"}""")).data)
+        view = Json.decodeFromJsonElement(plans.addItem(token,planId,"add-2",obj("""{"expected_version":${view.plan.version},"quantity":"1","custom_name":"Món tự ghi","unit":"gói"}""")).data)
+        view = Json.decodeFromJsonElement(plans.addItem(token,planId,"add-3",obj("""{"expected_version":${view.plan.version},"quantity":"1","offer_ref":{"kind":"CATALOG","id":"${unpriced.ref.id}"},"expected_offer_version":"${unpriced.version}"}""")).data)
+        val template = Json.decodeFromJsonElement<Template>(plans.createTemplate(token,"tpl",obj("""{"name":"Mẫu catalog","source_plan_id":"$planId"}""")).data)
+        val body = """{"expected_template_version":1,"budget":"300000","currency":"VND","selections":[{"retailer_id":"$retailer"}],"category_ids":["$category"]}"""
+        assertEquals("VERSION_CONFLICT",assertFailsWith<ApiFailure> { plans.reuseTemplate(token,template.id,"stale",obj(body.replace("\"expected_template_version\":1","\"expected_template_version\":2"))) }.code)
+        val accepted = plans.reuseTemplate(token,template.id,"reuse-once",obj(body)); val run = Json.decodeFromJsonElement<TemplateReuseRun>(accepted.data)
+        assertEquals(202,accepted.status); assertEquals("/api/v1/plans/${run.resource_id}/template-reuse-runs/${run.id}",accepted.location)
+        assertEquals("RUNNING",run.status); assertNull(run.result); assertEquals(3,run.items.size); assertNotEquals(planId,run.resource_id)
+        assertEquals(accepted,plans.reuseTemplate(token,template.id,"reuse-once",obj(body)),"same key never creates a second Plan")
+        assertEquals(2,plans.list(token,null,20,null).items.size)
+        val draft = plans.get(token,run.resource_id).plan
+        assertEquals(CatalogStatus.LOADING,draft.catalog_status); assertEquals("300000",draft.budget); assertEquals(run.input_version,draft.version)
+        val stranger=auth.register("${UUID.randomUUID()}@example.com","Other test password!","Other test password!",null)
+        assertEquals(404,assertFailsWith<ApiFailure> { plans.templateRun(stranger.tokens.access_token,run.resource_id,run.id) }.status)
+        assertEquals(404,assertFailsWith<ApiFailure> { plans.reuseTemplate(stranger.tokens.access_token,template.id,"other",obj(body)) }.status)
+
+        products.refresh(CatalogTicket(run.resource_id,run.input_version))
+        // Deleting the template afterwards must not break the review: the Run keeps its own copy of the needs.
+        plans.deleteTemplate(token,template.id,"delete-template","1")
+        val done = plans.templateRun(token,run.resource_id,run.id)
+        assertEquals("SUCCEEDED",done.status); assertNull(done.error)
+        val byName = done.items.associateBy { it.name }
+        val exact = done.result!!.matches.single { it.template_item_id==byName.getValue(offer.product!!.name).id }
+        assertEquals(MatchType.EXACT,exact.match_type); assertEquals(offer.ref,exact.candidate_offers.single().ref)
+        val custom = done.result!!.matches.single { it.template_item_id==byName.getValue("Món tự ghi").id }
+        assertEquals(MatchType.MISSING,custom.match_type); assertTrue(custom.candidate_offers.isEmpty())
+        val noPrice = done.result!!.matches.single { it.template_item_id==byName.getValue(unpriced.product!!.name).id }
+        assertNull(noPrice.candidate_offers.single().price,"an unknown price stays unknown")
+        assertEquals(listOf(custom.template_item_id),done.result!!.warnings.single().affected_ids)
+
+        fun accept(matches: String,version: Int=done.result!!.plan.version,key: String=UUID.randomUUID().toString()) =
+            plans.acceptTemplateMatches(token,run.resource_id,key,obj("""{"expected_version":$version,"run_id":"${run.id}","matches":$matches}"""))
+        val wrongProduct = """[{"template_item_id":"${exact.template_item_id}","offer_ref":{"kind":"CATALOG","id":"${unpriced.ref.id}"},"expected_offer_version":"${unpriced.version}","quantity":"1"}]"""
+        assertEquals("VALIDATION_ERROR",assertFailsWith<ApiFailure> { accept(wrongProduct) }.code)
+        assertEquals("VALIDATION_ERROR",assertFailsWith<ApiFailure> { accept("""[{"template_item_id":"${custom.template_item_id}","offer_ref":{"kind":"CATALOG","id":"${offer.ref.id}"},"expected_offer_version":"${offer.version}","quantity":"1"}]""") }.code)
+        val good = """[{"template_item_id":"${exact.template_item_id}","offer_ref":{"kind":"CATALOG","id":"${offer.ref.id}"},"expected_offer_version":"${offer.version}","quantity":"2"}]"""
+        assertEquals("VERSION_CONFLICT",assertFailsWith<ApiFailure> { accept(good,version=1) }.code)
+        val filled = Json.decodeFromJsonElement<PlanView>(accept(good).data)
+        val item = filled.items.single()
+        assertEquals(offer.product!!.id,item.product_id); assertEquals("2",item.quantity); assertEquals(Priority.ESSENTIAL,item.priority,"priority comes from the template")
+        assertEquals(PlanStatus.BUILDING_LIST,filled.plan.status)
+        assertEquals(1,plans.get(token,planId).items.count { it.product_id==offer.product!!.id },"the source Plan is unchanged")
+        // The reused Draft is still deletable (API-PLAN-05) even though a Run points at it.
+        assertEquals(204,plans.delete(token,run.resource_id,"delete-draft",filled.plan.version.toString()).status)
+    }
+    @Test fun templateReuseOverHttpStartsTheCatalogJob(): Unit = runBlocking {
+        val plans = auth.shoppingPlans()
+        assertEquals("EMPTY_LIST",assertFailsWith<ApiFailure> { plans.createTemplate(token,"tpl-empty",obj("""{"name":"Trống","source_plan_id":"$planId"}""")) }.code)
+        products.refresh(products.ticket(refresh()))
+        val offer = products.catalog(token,planId,CatalogFilter()).items.first { it.price!=null }
+        plans.addItem(token,planId,"add-http",obj("""{"expected_version":3,"quantity":"1","offer_ref":{"kind":"CATALOG","id":"${offer.ref.id}"},"expected_offer_version":"${offer.version}"}"""))
+        val template = Json.decodeFromJsonElement<Template>(plans.createTemplate(token,"tpl-http",obj("""{"name":"Mẫu HTTP","source_plan_id":"$planId"}""")).data)
+        testApplication {
+            application { authModule(auth,catalog=provider) }
+            suspend fun data(response: HttpResponse)=Json.parseToJsonElement(response.bodyAsText()).jsonObject.getValue("data").jsonObject
+            val response = client.post("/api/v1/templates/${template.id}/reuse") {
+                bearerAuth(token);header("Idempotency-Key","http-reuse");contentType(ContentType.Application.Json)
+                setBody("""{"expected_template_version":1,"budget":"200000","currency":"VND","selections":[{"retailer_id":"$retailer"}],"category_ids":["$category"]}""")
+            }
+            assertEquals(HttpStatusCode.Accepted,response.status)
+            val run = data(response); val newPlan = run.getValue("resource_id").jsonPrimitive.content; val runId = run.getValue("id").jsonPrimitive.content
+            assertEquals("/api/v1/plans/$newPlan/template-reuse-runs/$runId",response.headers[HttpHeaders.Location])
+            assertEquals("TEMPLATE_REUSE",run.getValue("kind").jsonPrimitive.content)
+            // The route itself started the catalog job; polling must reach a final status without another request.
+            var polled = run
+            repeat(100) { if (polled.getValue("status").jsonPrimitive.content=="RUNNING") { delay(100); polled = data(client.get("/api/v1/plans/$newPlan/template-reuse-runs/$runId") { bearerAuth(token) }) } }
+            assertEquals("SUCCEEDED",polled.getValue("status").jsonPrimitive.content)
+            val match = polled.getValue("result").jsonObject.getValue("matches").jsonArray.single().jsonObject
+            assertEquals("EXACT",match.getValue("match_type").jsonPrimitive.content)
+            val candidate = match.getValue("candidate_offers").jsonArray.first().jsonObject
+            val version = polled.getValue("result").jsonObject.getValue("plan").jsonObject.getValue("version").jsonPrimitive.int
+            val acceptBody = """{"expected_version":$version,"run_id":"$runId","matches":[{"template_item_id":"${match.getValue("template_item_id").jsonPrimitive.content}",
+                "offer_ref":${candidate.getValue("ref")},"expected_offer_version":"${candidate.getValue("version").jsonPrimitive.content}","quantity":"1"}]}"""
+            val filled = client.post("/api/v1/plans/$newPlan/template-matches/accept") {
+                bearerAuth(token);header("Idempotency-Key","http-accept");contentType(ContentType.Application.Json);setBody(acceptBody)
+            }
+            assertEquals(HttpStatusCode.OK,filled.status)
+            assertEquals(1,data(filled).getValue("items").jsonArray.size)
+            assertEquals(HttpStatusCode.Unauthorized,client.get("/api/v1/plans/$newPlan/template-reuse-runs/$runId").status)
+        }
+    }
     @Test fun httpRoutesRequireAuthAndReturnCatalogContracts(): Unit = runBlocking {
         testApplication {
             application { authModule(auth,catalog=provider) }

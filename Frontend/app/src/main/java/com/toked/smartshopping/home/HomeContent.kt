@@ -27,8 +27,12 @@ import com.toked.smartshopping.ui.theme.SmartShoppingTheme
 import com.toked.smartshopping.shopping.PlanUiState
 import com.toked.smartshopping.shopping.PlanAction
 import com.toked.smartshopping.shopping.PlanHomeCards
+import com.toked.smartshopping.shopping.HistoryCards
+import com.toked.smartshopping.shopping.TemplateCards
+import com.toked.smartshopping.shopping.SessionAction
+import com.toked.smartshopping.shopping.SessionUiState
 
-/** UI-only destinations until their business features are connected. No sample shopping data. */
+/** Map is a UI-only destination until MAP-01 is connected. No sample shopping data. */
 private enum class HomeTab(val label: String, val symbol: HomeSymbol) {
     HOME("Trang chủ", HomeSymbol.HOME), MAP("Bản đồ", HomeSymbol.MAP),
     HISTORY("Lịch sử", HomeSymbol.HISTORY), TEMPLATES("Mẫu", HomeSymbol.LIST),
@@ -46,6 +50,8 @@ fun HomeContent(
     modifier: Modifier = Modifier,
     plans: PlanUiState = PlanUiState(),
     onPlanAction: (PlanAction) -> Unit = {},
+    session: SessionUiState = SessionUiState(),
+    onSessionAction: (SessionAction) -> Unit = {},
 ) {
     var tab by rememberSaveable(email) { mutableStateOf(HomeTab.HOME) }
     var notice by rememberSaveable(email) { mutableStateOf<String?>(null) }
@@ -102,12 +108,10 @@ fun HomeContent(
                             Text("Dùng lại danh sách cũ — bạn sẽ xác nhận ngân sách và cửa hàng trước khi tạo.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            EmptyHomeCard(HomeSymbol.LIST, "Chưa có mẫu đã lưu",
-                                "Lưu danh sách quen thuộc thành mẫu để dùng lại cho lần sau.")
+                            if (session.templates.isEmpty()) EmptyTemplates() else TemplateCards(session, onSessionAction, limit = 2) { onPlanAction(PlanAction.Reuse(it)) }
                         }
                         HomeSection("Lịch sử gần đây", { tab = HomeTab.HISTORY }) {
-                            EmptyHomeCard(HomeSymbol.HISTORY, "Chưa có lịch sử mua sắm",
-                                "Các lần mua sắm hoàn tất sẽ được lưu tại đây.")
+                            if (session.histories.isEmpty()) EmptyHistories() else HistoryCards(session, onSessionAction, limit = 2)
                         }
                     }
                     HomeTab.ACCOUNT -> {
@@ -124,14 +128,19 @@ fun HomeContent(
                         OutlinedButton(onSessions, Modifier.fillMaxWidth()) { Text("Phiên đăng nhập") }
                         OutlinedButton({ confirmLogout = true }, Modifier.fillMaxWidth()) { Text("Đăng xuất") }
                     }
-                    else -> {
+                    HomeTab.HISTORY -> {
+                        Text("Lịch sử", style = MaterialTheme.typography.headlineMedium)
+                        if (session.histories.isEmpty() && !session.loading && session.loadError == null) EmptyHistories()
+                        HistoryCards(session, onSessionAction)
+                    }
+                    HomeTab.TEMPLATES -> {
+                        Text("Mẫu", style = MaterialTheme.typography.headlineMedium)
+                        if (session.templates.isEmpty() && !session.loading && session.loadError == null) EmptyTemplates()
+                        TemplateCards(session, onSessionAction) { onPlanAction(PlanAction.Reuse(it)) }
+                    }
+                    HomeTab.MAP -> {
                         Text(tab.label, style = MaterialTheme.typography.headlineMedium)
-                        val detail = when (tab) {
-                            HomeTab.MAP -> "Bản đồ và khám phá cửa hàng sẽ có khi tính năng bản đồ được kết nối."
-                            HomeTab.HISTORY -> "Các lần mua sắm hoàn tất sẽ xuất hiện khi tính năng lịch sử được kết nối."
-                            else -> "Các mẫu mua sắm của bạn sẽ xuất hiện khi tính năng mẫu được kết nối."
-                        }
-                        EmptyHomeCard(tab.symbol, "${tab.label} chưa sẵn sàng", detail)
+                        EmptyHomeCard(tab.symbol, "${tab.label} chưa sẵn sàng", "Bản đồ và khám phá cửa hàng sẽ có khi tính năng bản đồ được kết nối.")
                         TextButton({ tab = HomeTab.HOME }) { Text("Về trang chủ") }
                     }
                 }
@@ -182,6 +191,11 @@ private fun HomeSection(title: String, onMore: (() -> Unit)? = null, content: @C
         content()
     }
 }
+
+@Composable private fun EmptyTemplates() = EmptyHomeCard(HomeSymbol.LIST, "Chưa có mẫu đã lưu",
+    "Lưu kế hoạch đã chốt hoặc một lần mua trong lịch sử thành mẫu để dùng lại cho lần sau.")
+@Composable private fun EmptyHistories() = EmptyHomeCard(HomeSymbol.HISTORY, "Chưa có lịch sử mua sắm",
+    "Các lần mua sắm hoàn tất sẽ được lưu tại đây.")
 
 @Composable
 private fun EmptyHomeCard(symbol: HomeSymbol, title: String, description: String) {

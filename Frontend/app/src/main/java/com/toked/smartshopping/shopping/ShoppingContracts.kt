@@ -35,6 +35,30 @@ data class ShoppingPlan(val id: String, val version: Int, val revision: Int, val
     val catalogStatus: String, val createdAt: String, val updatedAt: String)
 data class ShoppingPlanView(val plan: ShoppingPlan, val items: List<ShoppingItem>, val currentFinalizedRevision: Int?,
     val activeRouteId: String?, val warnings: List<ShoppingWarning>)
+/** Checklist line from the Session snapshot: name/price/store are what was finalized, not the live catalog. */
+data class SessionItem(val id: String, val name: String, val retailerId: String?, val storeName: String?, val quantity: Quantity, val unit: String,
+    val priority: String, val price: Money?, val status: String)
+data class ShoppingSession(val id: String, val version: Int, val planId: String, val status: String, val items: List<SessionItem>,
+    val budget: BudgetSummary, val purchasedTotal: Money, val purchasedComplete: Boolean, val historyId: String?, val route: ShoppingRoute? = null)
+data class GeoPoint(val latitude: Double, val longitude: Double)
+/** ROUTE-01 stop; `source` MANUAL means the User placed it because no branch was found. Times are estimates. */
+data class RouteStop(val id: String, val sequence: Int, val retailerId: String, val name: String, val address: String?, val location: GeoPoint,
+    val source: String, val legMeters: Double, val legSeconds: Double)
+data class ShoppingRoute(val id: String, val status: String, val stops: List<RouteStop>, val geometry: List<GeoPoint>, val distanceMeters: Double,
+    val durationSeconds: Double, val missingRetailerIds: List<String>, val warnings: List<String>, val attribution: List<String>)
+/** A branch near the start (`placeId` set) or a point the User placed (source MANUAL, no placeId). Distance is straight-line. */
+data class BranchCandidate(val placeId: String?, val name: String, val address: String?, val location: GeoPoint, val distanceMeters: Double?, val source: String)
+data class RetailerBranches(val retailerId: String, val name: String, val candidates: List<BranchCandidate>)
+data class RouteCandidates(val retailers: List<RetailerBranches>, val radiusMeters: Int, val attribution: List<String>)
+data class RouteRun(val id: String, val status: String, val route: ShoppingRoute?, val errorCode: String?, val error: String?, val missingRetailerIds: List<String>)
+data class ShoppingHistory(val id: String, val planId: String, val items: List<SessionItem>, val total: Money, val complete: Boolean, val completedAt: String)
+data class HistoryPage(val items: List<ShoppingHistory>, val nextCursor: String?)
+data class TemplateItem(val id: String, val name: String, val quantity: Quantity, val unit: String, val priority: String)
+data class ShoppingTemplate(val id: String, val version: Int, val name: String, val items: List<TemplateItem>, val createdAt: String)
+data class TemplatePage(val items: List<ShoppingTemplate>, val nextCursor: String?)
+/** API-TEMPLATE-06 match. Only EXACT carries candidates; MISSING stays a need without a price. */
+data class ReuseMatch(val templateItemId: String, val type: String, val candidates: List<Offer>)
+data class ReuseRun(val id: String, val planId: String, val status: String, val items: List<TemplateItem>, val matches: List<ReuseMatch>, val error: String?)
 class InvalidShoppingResponse : Exception("Invalid shopping response")
 
 /** Decodes server totals; Android never replaces them with a separate budget calculation. */
@@ -87,6 +111,67 @@ object ShoppingContracts {
         return ShoppingPlan(text(p,"id"),version,revision,PlanState.valueOf(text(p,"status")),budget,selections,categories,max,summary,
             text(p,"catalog_status").also { require(it in setOf("LOADING","READY","PARTIAL","EMPTY","FAILED")) },timestamp(p,"created_at"),timestamp(p,"updated_at"))
     }
+
+    // Session/History/Template decoders throw raw JSON/argument errors; PlanDecoders maps them to InvalidResponse.
+    internal fun session(json: JSONObject): ShoppingSession {
+        val budget = json.getJSONObject("active_budget"); val currency = text(budget,"currency")
+        return ShoppingSession(text(json,"id"),integer(json,"version").also { require(it>0) },text(json,"plan_id"),
+            text(json,"status").also { require(it in setOf("IN_PROGRESS","COMPLETED","CANCELLED")) },sessionItems(json,"items",currency),
+            summary(budget,currency),money(json,"purchased_total",currency),flag(json,"purchased_total_complete"),optional(json,"history_id"),
+            if (json.isNull("active_route")) null else route(json.getJSONObject("active_route")))
+    }
+    private fun point(o: JSONObject) = GeoPoint(o.getDouble("latitude").also { require(it in -90.0..90.0) }, o.getDouble("longitude").also { require(it in -180.0..180.0) })
+    internal fun routeCandidates(json: JSONObject) = RouteCandidates(array(json,"retailers") { r ->
+        RetailerBranches(text(r,"retailer_id"),text(r,"name"),array(r,"candidates") { c ->
+            BranchCandidate(optional(c,"place_id"),text(c,"name"),optional(c,"address"),point(c.getJSONObject("location")),
+                if (c.isNull("distance_meters")) null else c.getDouble("distance_meters"),text(c,"source"))
+        })
+    }.also { list -> require(list.map { it.retailerId }.distinct().size == list.size) },integer(json,"radius_meters"),array(json,"attribution") { text(it,"text") })
+    internal fun route(json: JSONObject): ShoppingRoute {
+        val geometry = json.getJSONArray("geometry").let { a -> (0 until a.length()).map { a.getJSONArray(it).let { p -> GeoPoint(p.getDouble(1), p.getDouble(0)) } } }
+        val stops = array(json,"stops") { s -> RouteStop(text(s,"id"),integer(s,"sequence"),text(s,"retailer_id"),text(s,"name"),optional(s,"address"),
+            point(s.getJSONObject("location")),text(s,"source"),s.getDouble("leg_distance_meters"),s.getDouble("leg_duration_seconds")) }
+        require(stops.isNotEmpty() && stops.map { it.sequence } == (1..stops.size).toList())
+        return ShoppingRoute(text(json,"id"),text(json,"status").also { require(it in setOf("READY","ACTIVE","COMPLETED","INVALIDATED")) },stops,geometry,
+            json.getDouble("distance_meters"),json.getDouble("duration_seconds"),strings(json.getJSONArray("missing_retailer_ids")),
+            array(json,"warnings") { text(it,"message") },array(json,"attribution") { text(it,"text") })
+    }
+    internal fun routeRun(json: JSONObject): RouteRun {
+        val status = text(json,"status").also { require(it in setOf("SUCCEEDED","FAILED","INVALIDATED")) }
+        val route = if (json.isNull("result")) null else route(json.getJSONObject("result"))
+        require((status == "SUCCEEDED") == (route != null))
+        val error = if (json.isNull("error")) null else json.getJSONObject("error")
+        return RouteRun(text(json,"id"),status,route,error?.let { text(it,"code") },error?.let { text(it,"message") },strings(json.getJSONArray("missing_retailer_ids")))
+    }
+    internal fun history(json: JSONObject): ShoppingHistory {
+        val currency = text(json,"currency")
+        return ShoppingHistory(text(json,"id"),text(json,"plan_id"),sessionItems(json,"final_items",currency),money(json,"final_purchased_total",currency),
+            flag(json,"is_complete"),timestamp(json,"completed_at"))
+    }
+    private fun sessionItems(json: JSONObject, field: String, currency: String): List<SessionItem> = array(json,field) { item ->
+        val snapshot = if (item.isNull("selected_price_snapshot")) null else offer(item.getJSONObject("selected_price_snapshot"))
+        require(snapshot==null || snapshot.currency==currency)
+        val name = if (item.isNull("product_snapshot")) text(item,"custom_name") else text(item.getJSONObject("product_snapshot"),"name")
+        SessionItem(text(item,"id"),name,optional(item,"retailer_id"),if (item.isNull("store_snapshot")) null else text(item.getJSONObject("store_snapshot"),"name"),
+            Quantity.parse(text(item,"quantity")),text(item,"unit"),priority(item),snapshot?.price,
+            text(item,"status").also { require(it in setOf("PENDING","PURCHASED","REMOVED_BY_USER","REPLACED","SKIPPED_AT_COMPLETION")) })
+    }.also { items -> require(items.map { it.id }.distinct().size==items.size) }
+    internal fun template(json: JSONObject) = ShoppingTemplate(text(json,"id"),integer(json,"version").also { require(it>0) },text(json,"name"),
+        array(json,"items") { TemplateItem(text(it,"id"),text(it,"name"),Quantity.parse(text(it,"quantity")),text(it,"unit"),priority(it)) }.also { require(it.isNotEmpty()) },
+        timestamp(json,"created_at"))
+    internal fun reuseRun(json: JSONObject): ReuseRun {
+        val items = array(json,"items") { TemplateItem(text(it,"id"),text(it,"name"),Quantity.parse(text(it,"quantity")),text(it,"unit"),priority(it)) }
+        val status = text(json,"status").also { require(it in setOf("QUEUED","RUNNING","SUCCEEDED","FAILED","INVALIDATED")) }
+        val matches = if (json.isNull("result")) emptyList() else array(json.getJSONObject("result"),"matches") { m ->
+            ReuseMatch(text(m,"template_item_id").also { id -> require(items.any { it.id==id }) },
+                text(m,"match_type").also { require(it in setOf("EXACT","EQUIVALENT","MISSING")) },array(m,"candidate_offers") { offer(it) })
+        }
+        require(status!="SUCCEEDED" || matches.isNotEmpty())
+        return ReuseRun(text(json,"id"),text(json,"resource_id"),status,items,matches,
+            if (json.isNull("error")) null else text(json.getJSONObject("error"),"message"))
+    }
+    private fun priority(json: JSONObject) = text(json,"priority").also { require(it in setOf("ESSENTIAL","RECOMMENDED","OPTIONAL")) }
+    private fun flag(json: JSONObject, field: String) = json.get(field) as? Boolean ?: throw JSONException("Expected boolean")
 
     private fun summary(json: JSONObject, currency: String): BudgetSummary {
         require(text(json,"currency")==currency)

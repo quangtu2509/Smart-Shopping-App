@@ -40,3 +40,37 @@ ShoppingPlansTest kiểm persistence, default Profile snapshot, strict input, ch
 ShoppingPlansPostmanTest chạy [collection](postman/plan01.postman_collection.json) qua Netty port tạm và PostgreSQL55432: **17 requests/51 assertions** đạt. Account/token/environment chỉ tạo tạm trong test rồi xóa, không export credentials. Collection có IDs synthetic, chỉ dùng cluster test; không chạy bằng account/database development. PlanTestFixtures và AuthFixtureServer nằm trong src/test, không đi vào runtime distribution. Android live dùng fixture18080 với fake mail.
 
 Retailer/category/Store runtime chưa được nạp từ provider. API Draft không đồng nghĩa catalog đã tải hoặc UC-04 hoàn tất; CATALOG-01/PRICE-01/PROVIDER-00 còn phải nối SC-08. Agent không migrate/reset development5432, không restart tiến trình chứa secrets và không xác nhận provider thật. [Giao diện và ảnh](../Frontend/docs/plan/README.md).
+
+## Session, History và Template (15/11/2026)
+
+| API | Route | Ghi chú |
+|---|---|---|
+| API-SESSION-01 | `POST /plans/{plan_id}/shopping-sessions` `{expected_version, plan_revision}` → 201 SessionView + Location | Chỉ Plan FINALIZED với revision hiện hành; Plan → IN_PROGRESS. Đang có Session: 409 INVALID_STATE, `details.session_id`. `route_id` tùy chọn (xem mục Tuyến). |
+| API-SESSION-02 | `GET /shopping-sessions/{session_id}` | `active_route` null nếu bắt đầu không theo tuyến; active_budget = PENDING + PURCHASED; purchased_total chỉ PURCHASED. |
+| API-SESSION-03 | `PATCH /shopping-sessions/{session_id}/items/{session_item_id}/outcome` `{expected_version, status}` | status ∈ PENDING/PURCHASED/REMOVED_BY_USER, một phía của chuyển đổi phải là PENDING; không nhận giá. |
+| API-SESSION-09 | `POST /shopping-sessions/{session_id}/complete` `{expected_version, confirmed_skip_pending_ids}` → `{session, history}` | Tập xác nhận phải khớp đúng PENDING, nếu không 409 PENDING_ITEMS_REQUIRE_CONFIRMATION + `details.pending_item_ids`. Đã complete: 409 INVALID_STATE + `details.history_id`. |
+| API-HISTORY-01/02 | `GET /histories?from&to&limit&cursor`, `GET /histories/{history_id}` | Snapshot của owner, mới nhất trước. |
+| API-TEMPLATE-01–04 | `POST /templates` `{name, source_plan_id | source_history_id}`, `GET /templates?q`, `GET /templates/{id}`, `DELETE /templates/{id}?expected_version` | Từ History chỉ lấy PURCHASED; không lưu giá; `items[].name` là tên hiển thị lúc lưu. |
+
+Mọi mutation cần `Idempotency-Key`. Migration V12 tạo `shopping_templates`; backend development cần khởi động lại để Flyway áp dụng. Test: `ShoppingSessionsTest`.
+
+### Dùng lại mẫu (TEMPLATE-02)
+
+| API | Route | Ghi chú |
+|---|---|---|
+| API-TEMPLATE-05 | `POST /templates/{template_id}/reuse` `{expected_template_version, budget, currency, selections, category_ids}` → 202 Run + Location | Draft + job catalog cùng transaction; job chạy sau commit. Mẫu đổi version: 409 VERSION_CONFLICT. |
+| API-TEMPLATE-06 | `GET /plans/{plan_id}/template-reuse-runs/{run_id}` | RUNNING/FAILED/SUCCEEDED theo catalog của Draft; `result.matches` EXACT (cùng product, ứng viên theo giá) hoặc MISSING; `items` là bản sao món của mẫu. |
+| API-TEMPLATE-07 | `POST /plans/{plan_id}/template-matches/accept` `{expected_version, run_id, matches:[{template_item_id, offer_ref, expected_offer_version, quantity}]}` → PlanView | Chỉ đúng product của nhu cầu; mỗi món qua addItem; priority lấy từ mẫu; nguyên tử. |
+
+V13 tạo `shopping_template_runs`. EQUIVALENT chưa được tạo.
+
+## Tuyến mua sắm (ROUTE-01, 27/11/2026)
+
+| API | Route | Ghi chú |
+|---|---|---|
+| API-ROUTE-01 | `POST /plans/{plan_id}/route-runs` `{expected_version, plan_revision, start_location:{latitude,longitude}, travel_mode?:"motorcycle", manual_stops?:[{retailer_id, location, place_id?, name?, address?}], skipped_retailer_ids?:[]}` → 202 Run + Location | Plan FINALIZED, revision hiện hành. Điểm dừng lấy từ allocation đã chốt (món tự thêm không có điểm dừng). Mỗi chuỗi: tìm Geoapify Places theo tên trong bán kính 10 km, 2 chi nhánh gần nhất; chọn chi nhánh + thứ tự bằng Route Matrix (`motorcycle`, ô null = không đi được), kết thúc ở cửa hàng cuối, không quay lại điểm đầu; rồi gọi Routing. I/O bản đồ chạy ngoài transaction, lưu khi version/revision còn đúng. Run trả về đã SUCCEEDED hoặc FAILED (`NO_STORE_FOUND`, `ROUTE_UNAVAILABLE`, `MAP_PROVIDER_UNAVAILABLE`) kèm `missing_retailer_ids`. Chi nhánh người dùng chọn (`place_id`) hoặc điểm tự đặt được dùng nguyên, chỉ xếp thứ tự. Chuỗi trong `skipped_retailer_ids` không vào tuyến (cảnh báo `STORE_SKIPPED`); bỏ hết: 422 `NO_ROUTE_STOPS`. Thiếu `GEOAPIFY_API_KEY`: 503 `MAP_PROVIDER_UNCONFIGURED`. |
+| Ứng viên chi nhánh | `GET /plans/{plan_id}/route-candidates?latitude&longitude&radius_m` (10000 mặc định hoặc 25000) | Chỉ đọc. Mỗi chuỗi của allocation đã chốt: tối đa 5 chi nhánh Places gần nhất (`place_id`, tên, địa chỉ, `distance_meters` đường thẳng); chi nhánh đã chốt trong Plan là ứng viên duy nhất. 503 `MAP_PROVIDER_UNCONFIGURED`/`MAP_PROVIDER_UNAVAILABLE`. |
+| API-ROUTE-02 | `GET /plans/{plan_id}/route-runs/{run_id}` | `result` là Route khi SUCCEEDED; `status` của Route theo vòng đời READY → ACTIVE (Start Session) → COMPLETED (complete), INVALIDATED khi reopen. |
+| API-SESSION-01/02 | `route_id` | Chỉ Route READY của đúng revision và version Plan; khác đi trả 409 INVALID_STATE + `details.route_status`. `active_route` trả Route đầy đủ. |
+
+Khác hợp đồng 15.6.9: `manual_stops` thay cho `store_bindings` (chưa có Store riêng/STORE-01, điểm người dùng đặt chỉ lưu trong tuyến, không tạo Store); Run tính xong trước khi trả 202. Chưa làm: API-ROUTE-03, API-SESSION-08 (đánh dấu ghé điểm dừng), API-MAP-01–04. V14 tạo `shopping_routes` và cột `shopping_sessions.route_id`. Places: Geoapify áp `limit` trước khi lọc tên, nên adapter luôn hỏi `limit=500` rồi tự cắt; thêm loại `shopping_mall`/`department_store` vì Emart/Lotte Mart được OSM gắn loại này (kiểm chứng thật 29/11/2026). Test: `RoutePlannerTest`, `ShoppingSessionsTest.route*`.
