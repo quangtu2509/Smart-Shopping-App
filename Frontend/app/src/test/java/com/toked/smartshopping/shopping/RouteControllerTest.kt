@@ -176,4 +176,11 @@ class RouteControllerTest {
         val session = PlanDecoders.session(raw)
         assertEquals("ACTIVE", session.route!!.status); assertEquals("WinMart+", session.route!!.stops.single().name)
     }
+
+    @Test fun googleMapsLinkVisitsStopsInRouteOrderByMotorbike() {
+        val second = stop.copy(id = "st2", sequence = 2, location = GeoPoint(10.8, 106.65))
+        val url = googleMapsDirectionsUrl(route().copy(stops = listOf(second, stop)))
+        assertEquals("https://www.google.com/maps/dir/?api=1&destination=10.8,106.65&waypoints=10.77,106.7&travelmode=two-wheeler", url)
+        assertEquals("https://www.google.com/maps/dir/?api=1&destination=10.77,106.7&travelmode=two-wheeler", googleMapsDirectionsUrl(route()))
+    }
 }

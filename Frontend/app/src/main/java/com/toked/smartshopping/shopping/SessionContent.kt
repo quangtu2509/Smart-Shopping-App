@@ -30,6 +30,7 @@ import java.time.format.DateTimeFormatter
 @Composable
 fun SessionContent(state: SessionUiState, references: PlanUiState, onAction: (SessionAction) -> Unit, modifier: Modifier = Modifier) {
     BackHandler { onAction(SessionAction.Close) }
+    val context = androidx.compose.ui.platform.LocalContext.current
     val colors = MaterialTheme.colorScheme
     val session = state.session; val history = state.history
     Surface(modifier.fillMaxSize(), color = colors.background) {
@@ -60,6 +61,9 @@ fun SessionContent(state: SessionUiState, references: PlanUiState, onAction: (Se
                         session.route?.let { route -> item {
                             ListNotice("Tuyến đi (ước lượng ${Math.round(route.durationSeconds / 60)} phút): " +
                                 route.stops.joinToString(" → ") { "${it.sequence}. ${it.name}" })
+                            if (route.stops.isNotEmpty()) OutlinedButton({ openGoogleMaps(context, route) }, Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                                Text("Dẫn đường bằng Google Maps")
+                            }
                         } }
                         session.items.groupBy { it.storeName ?: it.retailerId }.toList().sortedBy { it.first == null }.forEach { (place, group) ->
                             item(key = "place-$place") {

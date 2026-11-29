@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.toColorInt
+import androidx.core.net.toUri
 import androidx.core.location.LocationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -107,6 +108,7 @@ fun RouteContent(state: RouteUiState, onAction: (RouteAction) -> Unit, modifier:
                         Text("${stop.sequence}. ${stop.name}" + (stop.address?.let { "\n$it" } ?: ""), style = MaterialTheme.typography.bodyMedium)
                     }
                     route.warnings.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    if (route.stops.isNotEmpty()) OutlinedButton({ openGoogleMaps(context, route) }, Modifier.fillMaxWidth()) { Text("Dẫn đường bằng Google Maps") }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton({ onAction(RouteAction.Locate) }, Modifier.weight(1f), enabled = !state.busy && !state.locating) { Text("Vị trí hiện tại") }
@@ -246,6 +248,24 @@ private fun RouteMap(state: RouteUiState, onAction: (RouteAction) -> Unit) {
         state.focus?.let { m.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(it.latitude, it.longitude), 15.0)) }
     }
     AndroidView({ mapView }, Modifier.fillMaxSize().semantics { contentDescription = "Bản đồ. Chạm chấm màu để chọn chi nhánh, chạm chỗ trống để chọn điểm xuất phát." })
+}
+
+/**
+ * Google Maps directions URL (Maps URLs, api=1) through the stops in route order, motorbike mode.
+ * No origin: Google Maps starts from the device's live position and does voice guidance/rerouting itself.
+ */
+internal fun googleMapsDirectionsUrl(route: ShoppingRoute): String {
+    val stops = route.stops.sortedBy { it.sequence }.map { "${it.location.latitude},${it.location.longitude}" }
+    val waypoints = stops.dropLast(1).takeIf { it.isNotEmpty() }?.joinToString("%7C", prefix = "&waypoints=") ?: ""
+    return "https://www.google.com/maps/dir/?api=1&destination=${stops.last()}$waypoints&travelmode=two-wheeler"
+}
+
+/** Opens Google Maps (or the browser when it is not installed). */
+internal fun openGoogleMaps(context: Context, route: ShoppingRoute) {
+    try { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, googleMapsDirectionsUrl(route).toUri())) }
+    catch (_: android.content.ActivityNotFoundException) {
+        android.widget.Toast.makeText(context, "Không có ứng dụng nào mở được bản đồ.", android.widget.Toast.LENGTH_SHORT).show()
+    }
 }
 
 private fun hasLocation(context: Context) = listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
