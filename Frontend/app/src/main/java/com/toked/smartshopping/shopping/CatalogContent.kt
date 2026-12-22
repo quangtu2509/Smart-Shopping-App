@@ -33,7 +33,7 @@ import java.math.RoundingMode
 @Composable
 fun CatalogContent(state: CatalogUiState, references: PlanUiState, onAction: (CatalogAction)->Unit, onBack: ()->Unit,
     modifier: Modifier=Modifier, imageContent: @Composable (Offer,Modifier)->Unit = { offer,imageModifier -> CatalogImage(offer,imageModifier) },
-    onOpenList: ()->Unit = {}) {
+    onOpenList: ()->Unit = {}, onAddCustom: ()->Unit = {}) {
     BackHandler(onBack=onBack)
     val colors=MaterialTheme.colorScheme
     val plan=state.plan?.plan
@@ -105,6 +105,7 @@ fun CatalogContent(state: CatalogUiState, references: PlanUiState, onAction: (Ca
                         Column(Modifier.fillMaxWidth().padding(24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                             Text(if(state.status=="FAILED") "Chưa tải được sản phẩm" else "Chưa có sản phẩm phù hợp",style=MaterialTheme.typography.titleLarge)
                             Text("Bạn có thể thay đổi tìm kiếm, bộ lọc hoặc cập nhật dữ liệu. Kế hoạch vẫn được giữ.",color=colors.onSurfaceVariant)
+                            if(plan!=null && plan.status!=PlanState.DRAFT) OutlinedButton(onAddCustom,Modifier.fillMaxWidth()) { Text("Tự nhập món này") }
                         }
                     }
                 }

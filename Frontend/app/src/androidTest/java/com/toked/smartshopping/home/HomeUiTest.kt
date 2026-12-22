@@ -73,24 +73,27 @@ class HomeUiTest {
         picture("home-plans.png")
     }
 
-    @Test fun deleteOnlyOnUnfinalizedPlansAndAsksBeforeDeleting() {
+    @Test fun deleteOnEveryPlanExceptOneBeingShoppedAndAsksBeforeDeleting() {
         val actions = mutableListOf<PlanAction>()
         val zero = Money("VND", BigDecimal.ZERO); val budget = Money("VND", BigDecimal("300000"))
         fun plan(id: String, revision: Int, status: PlanState) = ShoppingPlan(id, 2, revision, status, budget, listOf(Selection("r1", null)), listOf("c1"), 3,
             BudgetSummary(budget, zero, budget, true, emptyList(), zero, emptyList()), "READY", "2026-11-11T00:00:00Z", "2026-11-11T00:00:00Z")
-        val draft = plan("draft", 0, PlanState.BROWSING_PRODUCTS)
-        var state by mutableStateOf(PlanUiState(plans = listOf(draft, plan("final", 1, PlanState.FINALIZED))))
+        val draft = plan("draft", 0, PlanState.BROWSING_PRODUCTS); val completed = plan("done", 1, PlanState.COMPLETED)
+        var state by mutableStateOf(PlanUiState(plans = listOf(draft, plan("shopping", 1, PlanState.IN_PROGRESS), completed)))
         compose.setContent { SmartShoppingTheme(darkTheme = false) {
             HomeContent("owner@example.com", 3, "Cân bằng", {}, {}, {}, plans = state, onPlanAction = { actions += it })
         } }
-        compose.onAllNodesWithText("Xóa").assertCountEquals(1)
-        compose.onNodeWithText("Xóa").performClick()
+        compose.onAllNodesWithText("Xóa").assertCountEquals(2)
+        compose.onAllNodesWithText("Xóa").onFirst().performClick()
         assertEquals(PlanAction.Delete("draft"), actions.last())
         state = state.copy(confirmDelete = draft)
         compose.onNodeWithText("Xóa kế hoạch?").assertIsDisplayed()
         picture("home-delete-confirm.png")
         compose.onNodeWithText("Hủy").performClick(); assertEquals(PlanAction.CancelDelete, actions.last())
         compose.onNodeWithText("Xóa kế hoạch").performClick(); assertEquals(PlanAction.ConfirmDelete, actions.last())
+        compose.onNodeWithText("Lịch sử mua", substring = true).assertDoesNotExist()
+        state = state.copy(confirmDelete = completed)
+        compose.onNodeWithText("Lịch sử mua và mẫu đã lưu vẫn được giữ.", substring = true).assertIsDisplayed()
     }
 
     @Test fun navigationAccountCallbacksAndLogoutConfirmation() {

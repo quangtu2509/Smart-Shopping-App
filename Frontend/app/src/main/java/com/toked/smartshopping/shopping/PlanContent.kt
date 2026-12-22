@@ -36,7 +36,8 @@ fun PlanContent(state: PlanUiState, onAction: (PlanAction) -> Unit, modifier: Mo
     catalog: CatalogUiState = CatalogUiState(), onCatalogAction: (CatalogAction)->Unit = {},
     list: ListUiState = ListUiState(), onListAction: (ListAction)->Unit = {}) {
     if(state.listOpen) { ListContent(list,state,onListAction,onAction,modifier);return }
-    if(state.catalogOpen) { CatalogContent(catalog,state,onCatalogAction,{onAction(PlanAction.Back)},modifier,onOpenList={onAction(PlanAction.OpenList)});return }
+    if(state.catalogOpen) { CatalogContent(catalog,state,onCatalogAction,{onAction(PlanAction.Back)},modifier,onOpenList={onAction(PlanAction.OpenList)},
+        onAddCustom={onAction(PlanAction.OpenList);onListAction(ListAction.EditCustom(CustomItem(name=catalog.filter.query)))});return }
     BackHandler { onAction(PlanAction.Back) }
     val colors = MaterialTheme.colorScheme
     val number = when (state.step) { PlanStep.BUDGET -> 1; PlanStep.STORES -> 2; PlanStep.CATEGORIES -> 3; PlanStep.CLOSED, PlanStep.DETAIL -> 0 }
@@ -541,7 +542,8 @@ fun PlanHomeCards(state: PlanUiState, onAction: (PlanAction) -> Unit, modifier: 
     state.confirmDelete?.let { plan ->
         AlertDialog(onDismissRequest = { onAction(PlanAction.CancelDelete) },
             title = { Text("Xóa kế hoạch?") },
-            text = { Text("${planTitle(plan)} và các món đã chọn sẽ bị xóa vĩnh viễn.") },
+            text = { Text("${planTitle(plan)} và các món đã chọn sẽ bị xóa và không khôi phục được." +
+                if (plan.revision > 0) " Lịch sử mua và mẫu đã lưu vẫn được giữ." else "") },
             dismissButton = { TextButton({ onAction(PlanAction.CancelDelete) }) { Text("Hủy") } },
             confirmButton = { TextButton({ onAction(PlanAction.ConfirmDelete) }, colors = ButtonDefaults.textButtonColors(contentColor = colors.error)) { Text("Xóa kế hoạch") } })
     }

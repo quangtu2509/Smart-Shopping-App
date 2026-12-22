@@ -164,6 +164,34 @@ class ShoppingSessionsTest {
         assertEquals(history, plans.history(token, history.id), "deleting a template keeps its source")
     }
 
+    @Test fun deletingAFinalizedOrCompletedPlanHidesItAndKeepsSessionHistoryAndTemplates() {
+        fun delete(plan: PlanView, version: Int = plan.plan.version, access: String = token) = plans.delete(access, plan.plan.id, key(), "$version")
+        val shopped = finalizedPlan(); val session = data<SessionView>(start(shopped))
+        failure("INVALID_STATE") { delete(plans.get(token, shopped.plan.id)) }
+        val skipped = Json.encodeToString(session.items.map { it.id })
+        val history = data<CompletionResult>(plans.completeSession(token, session.id, key(),
+            obj("""{"expected_version":${session.version},"confirmed_skip_pending_ids":$skipped}"""))).history
+        val template = data<Template>(plans.createTemplate(token, key(), obj("""{"name":"Từ kế hoạch","source_plan_id":"${shopped.plan.id}"}""")))
+        val done = plans.get(token, shopped.plan.id); val finalized = finalizedPlan()
+        val reopened = finalizedPlan().let { data<PlanView>(plans.reopen(token, it.plan.id, key(), obj("""{"expected_version":${it.plan.version}}"""))) }
+        assertEquals(1, reopened.plan.revision)
+
+        failure("RESOURCE_NOT_FOUND") { delete(done, access = other) }
+        failure("VERSION_CONFLICT") { delete(done, version = 1) }
+        assertEquals(204, delete(done).status)
+        assertEquals(setOf(finalized.plan.id, reopened.plan.id), plans.list(token, null, 20, null).items.map { it.id }.toSet())
+        failure("RESOURCE_NOT_FOUND") { plans.get(token, done.plan.id) }
+        failure("RESOURCE_NOT_FOUND") { delete(done) }
+        for (plan in listOf(finalized, reopened)) assertEquals(204, delete(plan).status)
+        failure("RESOURCE_NOT_FOUND") { start(finalized) }
+        assertTrue(plans.list(token, null, 20, null).items.isEmpty())
+
+        assertEquals(listOf(history), plans.histories(token, null, null, 20, null).items); assertEquals(history, plans.history(token, history.id))
+        assertEquals("COMPLETED", plans.session(token, session.id).status); assertEquals(template, plans.template(token, template.id))
+        db.transaction { c -> query(c, "SELECT (SELECT count(*) FROM shopping_plan_revisions),(SELECT count(*) FROM shopping_audit WHERE action='PLAN_DELETED')").use { s ->
+            s.executeQuery().use { r -> r.next(); assertEquals(3, r.getInt(1)); assertEquals(3, r.getInt(2)) } } }
+    }
+
     @Test fun completingWithNothingPendingNeedsNoSkipConfirmation() {
         val plan = finalizedPlan(); var session = data<SessionView>(start(plan))
         session.items.forEach { session = outcome(session, it.id, if (it.product_id != null) "PURCHASED" else "REMOVED_BY_USER") }

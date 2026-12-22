@@ -22,11 +22,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -54,8 +56,8 @@ import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 
-/** One color per retailer, in the Plan's order (at most three). */
-private val retailerColors = listOf("#E65100", "#1565C0", "#6A1B9A")
+/** One color per retailer, in the Plan's order (at most three). Blue is kept for the User's position, green for the route. */
+private val retailerColors = listOf("#E65100", "#D81B60", "#6A1B9A")
 private fun retailerColor(index: Int) = retailerColors[index % retailerColors.size]
 private fun composeColor(hex: String) = Color(hex.toColorInt())
 private fun distance(meters: Double?) = meters?.let { if (it < 1000) "${Math.round(it)} m" else "%.1f km".format(it / 1000) }
@@ -174,10 +176,14 @@ private fun RouteMap(state: RouteUiState, onAction: (RouteAction) -> Unit) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val act by rememberUpdatedState(onAction)
-    val touch = 24f * LocalDensity.current.density
+    val density = LocalDensity.current.density
+    val touch = 24f * density
     val mapView = remember { MapLibre.getInstance(context); MapView(context).apply { onCreate(null) } }
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var style by remember { mutableStateOf<Style?>(null) }
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    /** The User (or a legend chip) moved the camera since the last fit; a resize must not undo that. */
+    var moved by remember { mutableStateOf(false) }
     DisposableEffect(lifecycle, mapView) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -191,6 +197,7 @@ private fun RouteMap(state: RouteUiState, onAction: (RouteAction) -> Unit) {
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) mapView.onResume()
         mapView.getMapAsync { m ->
             m.cameraPosition = org.maplibre.android.camera.CameraPosition.Builder().target(LatLng(10.776, 106.700)).zoom(11.0).build()
+            m.addOnCameraMoveStartedListener { reason -> if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) moved = true }
             m.addOnMapClickListener { point ->
                 // A tap near a branch marker chooses it; elsewhere it moves the start (or places the pending store).
                 val screen = m.projection.toScreenLocation(point)
@@ -208,7 +215,7 @@ private fun RouteMap(state: RouteUiState, onAction: (RouteAction) -> Unit) {
                     PropertyFactory.circleOpacity(Expression.switchCase(Expression.get("chosen"), Expression.literal(1f), Expression.literal(0.7f))),
                     PropertyFactory.circleStrokeColor("#FFFFFF"),
                     PropertyFactory.circleStrokeWidth(Expression.switchCase(Expression.get("chosen"), Expression.literal(3f), Expression.literal(1f)))))
-                loaded.addLayer(CircleLayer("route-start", "route-start").withProperties(PropertyFactory.circleColor("#C62828"), PropertyFactory.circleRadius(8f),
+                loaded.addLayer(CircleLayer("route-start", "route-start").withProperties(PropertyFactory.circleColor("#1A73E8"), PropertyFactory.circleRadius(8f),
                     PropertyFactory.circleStrokeColor("#FFFFFF"), PropertyFactory.circleStrokeWidth(2f)))
                 style = loaded
             }
@@ -236,18 +243,21 @@ private fun RouteMap(state: RouteUiState, onAction: (RouteAction) -> Unit) {
         s.getSourceAs<GeoJsonSource>("route-line")?.setGeoJson(FeatureCollection.fromFeatures(
             if (route == null || route.geometry.size < 2) emptyList() else listOf(Feature.fromGeometry(LineString.fromLngLats(route.geometry.map(::at))))))
     }
-    // Fit the camera when the start, the branch list or the route changes, not on every branch choice.
-    LaunchedEffect(map, state.start, state.retailers, route) {
-        val m = map ?: return@LaunchedEffect
+    fun fit() {
+        val m = map ?: return
         val all = listOfNotNull(state.start) + (route?.geometry ?: state.chosen.filterKeys { it !in state.skipped }.values.map { it.location })
-        if (all.size >= 2) m.animateCamera(CameraUpdateFactory.newLatLngBounds(LatLngBounds.Builder().includes(all.map { LatLng(it.latitude, it.longitude) }).build(), 80))
+        if (all.size >= 2) m.animateCamera(CameraUpdateFactory.newLatLngBounds(LatLngBounds.Builder().includes(all.map { LatLng(it.latitude, it.longitude) }).build(), 80, (72 * density).toInt(), 80, 80)) // top: keep clear of the legend chips
         else all.firstOrNull()?.let { m.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(it.latitude, it.longitude), 14.0)) }
     }
+    // Fit the camera when the start, the branch list or the route changes, not on every branch choice.
+    LaunchedEffect(map, state.start, state.retailers, route) { moved = false; fit() }
+    // The panel below grows once the branches are listed and shrinks the map after that fit, so fit again.
+    LaunchedEffect(size) { if (!moved) fit() }
     LaunchedEffect(map, state.focusSeq) {
         val m = map ?: return@LaunchedEffect
-        state.focus?.let { m.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(it.latitude, it.longitude), 15.0)) }
+        state.focus?.let { moved = true; m.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(it.latitude, it.longitude), 15.0)) }
     }
-    AndroidView({ mapView }, Modifier.fillMaxSize().semantics { contentDescription = "Bản đồ. Chạm chấm màu để chọn chi nhánh, chạm chỗ trống để chọn điểm xuất phát." })
+    AndroidView({ mapView }, Modifier.fillMaxSize().onSizeChanged { size = it }.semantics { contentDescription = "Bản đồ. Chạm chấm màu để chọn chi nhánh, chạm chỗ trống để chọn điểm xuất phát." })
 }
 
 /**

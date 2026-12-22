@@ -79,7 +79,8 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
             while (r.next()) put(r.getString(1), r.getInt(2))
         } } })
     }
-    internal fun row(id: UUID): PlanRow = query(c, "SELECT * FROM shopping_plans WHERE id=? AND owner_id=? FOR UPDATE", id, owner).use { s ->
+    /** Every Plan read goes through here, so a deleted Plan is 404 everywhere; Session/History/Template do not need the Plan row. */
+    internal fun row(id: UUID): PlanRow = query(c, "SELECT * FROM shopping_plans WHERE id=? AND owner_id=? AND deleted_at IS NULL FOR UPDATE", id, owner).use { s ->
         s.executeQuery().use { r ->
             if (!r.next()) throw ApiFailure(404, "RESOURCE_NOT_FOUND")
             PlanRow(id, r.getInt("version"), r.getInt("revision"), r.getObject("current_finalized_revision") as Int?, r.getString("currency"),
@@ -116,7 +117,7 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
         if (status != null && PlanStatus.entries.none { it.name == status }) invalid("status", "INVALID_ENUM")
         val token = ShoppingCursor(listOf(owner.toString(), "plans", status), cursor)
         val after = timeCursor(token.after)
-        val ids = query(c, "SELECT id FROM shopping_plans WHERE owner_id=? AND (?::text IS NULL OR status=?) AND (?::timestamptz IS NULL OR (created_at,id)<(?::timestamptz,?::uuid)) ORDER BY created_at DESC,id DESC LIMIT ?",
+        val ids = query(c, "SELECT id FROM shopping_plans WHERE owner_id=? AND deleted_at IS NULL AND (?::text IS NULL OR status=?) AND (?::timestamptz IS NULL OR (created_at,id)<(?::timestamptz,?::uuid)) ORDER BY created_at DESC,id DESC LIMIT ?",
             owner, status, status, after?.first, after?.first, after?.second, limit + 1).use { s -> s.executeQuery().use { r -> buildList { while (r.next()) add(r.uuid("id")) } } }
         val items = ids.take(limit).map { plan(it).plan }
         return Page(items, if (ids.size > limit) token.next("${items.last().created_at}|${items.last().id}") else null)

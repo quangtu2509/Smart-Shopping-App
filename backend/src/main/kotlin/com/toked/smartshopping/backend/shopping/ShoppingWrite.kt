@@ -99,10 +99,16 @@ class ShoppingWrite internal constructor(c: Connection, owner: UUID, private val
         return if (contextChanged) result.copy(warnings = result.warnings + ShoppingWarning("PLAN_CONTEXT_CHANGED",
             "Nơi mua hoặc nhóm hàng đã đổi. Cần tải lại catalog và kiểm tra các món đã chọn.", result.items.map { it.id })) else result
     }
-    /** Only never-finalized Plans: a revision means Session/History snapshots exist and stay immutable. Audit rows are kept (V11). */
+    /** A Plan with a revision is only hidden (V15): its snapshots, Session and History stay. Others are removed; audit rows are kept (V11). */
     fun deletePlan(id: UUID, expected: Int) {
         val p = row(id); expect(p, expected)
-        if (p.revision > 0) throw ApiFailure(409, "INVALID_STATE")
+        if (p.status == PlanStatus.IN_PROGRESS) throw ApiFailure(409, "INVALID_STATE")
+        if (p.revision > 0) {
+            execute(c, "UPDATE shopping_plans SET deleted_at=?,version=version+1 WHERE id=? AND owner_id=?", clock.instant(), id, owner)
+            execute(c, "DELETE FROM catalog_refresh_jobs WHERE plan_id=?", id)
+            audit(id, "PLAN_DELETED", p.version + 1)
+            return
+        }
         for (table in listOf("shopping_template_runs", "shopping_artifacts", "shopping_items", "shopping_plan_categories", "shopping_plan_selections"))
             execute(c, "DELETE FROM $table WHERE plan_id=?", id)
         execute(c, "DELETE FROM shopping_plans WHERE id=? AND owner_id=?", id, owner)

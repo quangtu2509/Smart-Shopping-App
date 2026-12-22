@@ -285,7 +285,7 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
                 mutable.update { it.copy(plansLoading = false, plans = it.plans.filterNot { p -> p.id == plan.id }) }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { if (!ended(failure)) mutable.update { it.copy(plansLoading = false, plansError =
-                if (failure is AuthFailure.Http && failure.status == 409) "Kế hoạch đã thay đổi hoặc đã chốt nên chưa xóa được. Tải lại rồi thử lại."
+                if (failure is AuthFailure.Http && failure.status == 409) "Kế hoạch đã thay đổi hoặc đang mua dở nên chưa xóa được. Tải lại rồi thử lại."
                 else "Chưa xóa được kế hoạch. Kiểm tra kết nối và thử lại.") } }
         }
     }
@@ -430,8 +430,8 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
     }
 }
 
-/** Only never-finalized Plans can be deleted; a revision is kept for Session/History. */
-val ShoppingPlan.deletable: Boolean get() = revision == 0
+/** API-PLAN-05: anything but a Plan being shopped. The server keeps Session/History of a finalized one. */
+val ShoppingPlan.deletable: Boolean get() = status != PlanState.IN_PROGRESS
 val editablePlans = setOf(PlanState.DRAFT, PlanState.BROWSING_PRODUCTS, PlanState.BUILDING_LIST, PlanState.COMPARING, PlanState.OPTIMIZING)
 fun PlanUiState.placeName(selection: Selection): String = selection.storeId?.let { stores[it]?.name ?: "Chi nhánh đã lưu" }
     ?: retailers.firstOrNull { it.id == selection.retailerId }?.name ?: "Chuỗi đã lưu"

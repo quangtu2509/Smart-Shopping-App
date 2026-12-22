@@ -1,6 +1,7 @@
 package com.toked.smartshopping.shopping
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.toked.smartshopping.ui.theme.SmartShoppingTheme
@@ -49,6 +50,32 @@ class ListUiTest {
         compose.onNodeWithText("Món hàng thiết yếu").assertIsDisplayed()
         compose.onNodeWithText("Giữ lại").performClick(); assertEquals(ListAction.CancelRemove, actions.last())
         compose.onNodeWithText("Xác nhận bỏ").performClick(); assertEquals(ListAction.ConfirmRemove, actions.last())
+    }
+    @Test fun decreaseStaysEnabledAndZeroQuantityAsksBeforeRemoving() {
+        val actions = mutableListOf<ListAction>()
+        val v = view(priority = "OPTIONAL").let { it.copy(items = listOf(it.items.single().copy(quantity = Quantity.parse("1")))) }
+        var state by mutableStateOf(ListUiState(view = v))
+        compose.setContent { SmartShoppingTheme(darkTheme = false) { ListContent(state, refs, { actions += it }, {}) } }
+        compose.onNodeWithContentDescription("Giảm số lượng Chân giò heo nhập khẩu").performClick()
+        assertEquals(ListAction.Quantity("i1", false), actions.last())
+        state = state.copy(confirmRemove = v.items.single())
+        compose.onNodeWithText("Bỏ món này?").assertIsDisplayed()
+        compose.onNodeWithText("Xác nhận bỏ").performClick(); assertEquals(ListAction.ConfirmRemove, actions.last())
+    }
+    @Test fun customItemFormOpensFromTheListAndOffersToIncreaseADuplicate() {
+        val actions = mutableListOf<ListAction>()
+        val custom = ShoppingItem("i2", null, "Rau muống", null, Quantity.parse("2"), "bó", "RECOMMENDED", null, null)
+        var state by mutableStateOf(ListUiState(view = view().let { it.copy(items = it.items + custom) }))
+        compose.setContent { SmartShoppingTheme(darkTheme = false) { ListContent(state, refs, { actions += it }, {}) } }
+        compose.onNodeWithTag("list-content").performScrollToNode(hasText("+ Tự nhập món không có trong danh mục"))
+        compose.onNodeWithText("+ Tự nhập món không có trong danh mục").performClick()
+        assertEquals(ListAction.EditCustom(CustomItem()), actions.last())
+        state = state.copy(custom = CustomItem())
+        compose.onNodeWithText("Thêm món").assertIsNotEnabled()
+        compose.onNodeWithText("Tên món").performTextInput("Đậu")
+        assertEquals(ListAction.EditCustom(CustomItem(name = "Đậu")), actions.last())
+        state = state.copy(custom = CustomItem("rau muống", "3", "bó"))
+        compose.onNodeWithText("Tăng lên 5").performClick(); assertEquals(ListAction.SaveCustom, actions.last())
     }
     @Test fun reviewNeedsPriceConsentBeforeFinalizing() {
         val actions = mutableListOf<ListAction>()

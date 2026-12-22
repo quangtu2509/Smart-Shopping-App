@@ -10,10 +10,20 @@ import java.util.UUID
 
 /** Stitch "Danh Sách Đã Chọn" → "Kiểm Tra Kế Hoạch" → "Kế hoạch đã chốt". */
 enum class ListScreen { LIST, REVIEW, FINALIZED }
+/** Form for an item typed by the User (API-LIST-02 custom_name); it has no price until matched to a product. */
+data class CustomItem(val name: String = "", val quantity: String = "1", val unit: String = "") {
+    /** The server uses step 1 for custom units, so only whole quantities are accepted. */
+    val valid get() = name.isNotBlank() && unit.isNotBlank() && quantity.matches(Regex("0*[1-9][0-9]*"))
+    /** Same rule as the server's DUPLICATE_ITEM: name ignoring case, plus unit. */
+    fun duplicateIn(view: ShoppingPlanView) = view.items.firstOrNull { it.customName.equals(name.trim(), ignoreCase = true) && it.unit == unit.trim() }
+    fun mergedQuantity(existing: ShoppingItem): String = (existing.quantity.decimal() + quantity.toBigDecimal()).stripTrailingZeros().toPlainString()
+}
 data class ListUiState(
     val screen: ListScreen = ListScreen.LIST, val view: ShoppingPlanView? = null, val busy: Boolean = false,
     val confirmRemove: ShoppingItem? = null, val review: FinalizationReview? = null, val confirmPriceChanges: Boolean = false,
     val error: String? = null, val message: String? = null,
+    /** Open custom-item form; kept after a failed save so nothing has to be typed again. */
+    val custom: CustomItem? = null,
 )
 sealed interface ListAction {
     data class Quantity(val itemId: String, val increase: Boolean) : ListAction
@@ -26,6 +36,10 @@ sealed interface ListAction {
     data class ConfirmPrices(val value: Boolean) : ListAction
     data object Finalize : ListAction
     data object Reopen : ListAction
+    /** Opens the custom-item form, or updates it while typing. */
+    data class EditCustom(val value: CustomItem) : ListAction
+    data object CancelCustom : ListAction
+    data object SaveCustom : ListAction
 }
 
 /** Owned by PlanController; every total shown comes from a server PlanView or review, never a client sum. */
@@ -60,6 +74,10 @@ class ListController(private val gateway: PlanGateway, private val scope: Corout
             is ListAction.ConfirmPrices -> mutable.update { it.copy(confirmPriceChanges = action.value) }
             ListAction.Finalize -> finalize()
             ListAction.Reopen -> reopen()
+            is ListAction.EditCustom -> if (!state.value.busy) mutable.update { it.copy(error = null, custom = action.value.copy(
+                name = action.value.name.take(200), quantity = action.value.quantity.take(6), unit = action.value.unit.take(30))) }
+            ListAction.CancelCustom -> if (!state.value.busy) mutable.update { it.copy(custom = null, error = null) }
+            ListAction.SaveCustom -> saveCustom()
         }
     }
     private fun item(id: String) = state.value.view?.items?.firstOrNull { it.id == id }
@@ -67,12 +85,20 @@ class ListController(private val gateway: PlanGateway, private val scope: Corout
         val item = item(itemId) ?: return
         val step = item.selectedPriceSnapshot?.product?.quantityStep?.decimal() ?: java.math.BigDecimal.ONE
         val next = item.quantity.decimal().let { if (increase) it + step else it - step }
-        // Quantity 0 is never sent; removing is an explicit action (API-LIST-03).
-        if (next.signum() <= 0) return
+        // Quantity 0 is never sent (API-LIST-03): reaching it asks whether to remove the item (UC-08).
+        if (next.signum() <= 0) { if (!state.value.busy) mutable.update { it.copy(confirmRemove = item) }; return }
         change(itemId, JSONObject().put("quantity", next.stripTrailingZeros().toPlainString()))
     }
     private fun change(itemId: String, fields: JSONObject) = mutateList { view ->
         gateway.changeItem(view.plan.id, itemId, PlanMutation(UUID.randomUUID().toString(), fields.put("expected_version", view.plan.version).toString(), view.plan.id))
+    }
+    /** An item already on the List grows by the typed quantity; the form says so before the User confirms. */
+    private fun saveCustom() {
+        val s = state.value; val custom = s.custom?.takeIf { it.valid } ?: return; val view = s.view ?: return
+        val existing = custom.duplicateIn(view)
+        if (existing != null) change(existing.id, JSONObject().put("quantity", custom.mergedQuantity(existing)))
+        else mutateList { v -> gateway.addItem(v.plan.id, PlanMutation(UUID.randomUUID().toString(), JSONObject().put("expected_version", v.plan.version)
+            .put("custom_name", custom.name.trim()).put("quantity", custom.quantity.toBigDecimal().toPlainString()).put("unit", custom.unit.trim()).toString(), v.plan.id)) }
     }
     private fun remove(itemId: String, confirmed: Boolean) {
         val item = item(itemId) ?: return
@@ -87,7 +113,7 @@ class ListController(private val gateway: PlanGateway, private val scope: Corout
         job = scope.launch {
             try {
                 val next = work(view); currentCoroutineContext().ensureActive()
-                mutable.update { it.copy(busy = false, view = next, screen = if (next.plan.status in editablePlans) ListScreen.LIST else ListScreen.FINALIZED) }; onPlan(next)
+                mutable.update { it.copy(busy = false, custom = null, view = next, screen = if (next.plan.status in editablePlans) ListScreen.LIST else ListScreen.FINALIZED) }; onPlan(next)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { failed(failure) }
         }

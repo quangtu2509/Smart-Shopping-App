@@ -11,6 +11,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -19,6 +22,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -104,11 +108,14 @@ fun ListContent(state: ListUiState, references: PlanUiState, onAction: (ListActi
             }
         }
     }
+    state.custom?.let { CustomItemDialog(it, view, state, onAction) }
     state.confirmRemove?.let { item ->
+        val essential = item.priority == "ESSENTIAL"
         AlertDialog(onDismissRequest = { onAction(ListAction.CancelRemove) },
             icon = { Icon(painterResource(R.drawable.ic_auth_shield), null, tint = colors.error) },
-            title = { Text("Món hàng thiết yếu") },
-            text = { Text("\"${itemName(item)}\" được đánh dấu Thiết yếu. Bạn có chắc chắn muốn bỏ khỏi kế hoạch?") },
+            title = { Text(if (essential) "Món hàng thiết yếu" else "Bỏ món này?") },
+            text = { Text(if (essential) "\"${itemName(item)}\" được đánh dấu Thiết yếu. Bạn có chắc chắn muốn bỏ khỏi kế hoạch?"
+                else "Số lượng của \"${itemName(item)}\" sẽ về 0. Bạn có muốn bỏ món này khỏi danh sách không?") },
             dismissButton = { TextButton({ onAction(ListAction.CancelRemove) }) { Text("Giữ lại") } },
             confirmButton = { TextButton({ onAction(ListAction.ConfirmRemove) }, colors = ButtonDefaults.textButtonColors(contentColor = colors.error)) { Text("Xác nhận bỏ") } })
     }
@@ -131,6 +138,10 @@ private fun LazyListScope.selectedList(view: ShoppingPlanView, references: PlanU
         OutlinedButton({ onPlanAction(PlanAction.AddProducts) }, Modifier.fillMaxWidth(), enabled = !state.busy, shape = RoundedCornerShape(14.dp)) {
             Text("+ Thêm sản phẩm vào kế hoạch")
         }
+    }
+    // A Draft whose catalog never loaded does not accept items yet (API-LIST-02 INVALID_STATE).
+    if (view.plan.status != PlanState.DRAFT) item {
+        TextButton({ onAction(ListAction.EditCustom(CustomItem())) }, Modifier.fillMaxWidth(), enabled = !state.busy) { Text("+ Tự nhập món không có trong danh mục") }
     }
 }
 
@@ -189,6 +200,30 @@ private fun LazyListScope.finalized(view: ShoppingPlanView, references: PlanUiSt
     item { ListNotice("Bản đồ và lộ trình chưa được kết nối. Bạn vẫn có thể bắt đầu mua sắm với checklist theo từng nơi mua.") }
 }
 
+@Composable private fun CustomItemDialog(custom: CustomItem, view: ShoppingPlanView, state: ListUiState, onAction: (ListAction) -> Unit) {
+    fun edit(value: CustomItem) = onAction(ListAction.EditCustom(value))
+    val existing = custom.duplicateIn(view)
+    AlertDialog(onDismissRequest = { onAction(ListAction.CancelCustom) }, title = { Text("Món tự nhập") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Món tự nhập chưa có giá nên không được cộng vào tổng dự kiến.", style = MaterialTheme.typography.bodySmall)
+            OutlinedTextField(custom.name, { edit(custom.copy(name = it)) }, Modifier.fillMaxWidth(), enabled = !state.busy, singleLine = true, label = { Text("Tên món") })
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(custom.quantity, { edit(custom.copy(quantity = it)) }, Modifier.weight(1f), enabled = !state.busy, singleLine = true,
+                    label = { Text("Số lượng") }, isError = custom.quantity.isNotEmpty() && !custom.copy(name = "x", unit = "x").valid,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                OutlinedTextField(custom.unit, { edit(custom.copy(unit = it)) }, Modifier.weight(1f), enabled = !state.busy, singleLine = true,
+                    label = { Text("Đơn vị") }, placeholder = { Text("bó, gói…") })
+            }
+            Text("Số lượng là số nguyên lớn hơn 0.", style = MaterialTheme.typography.bodySmall)
+            if (existing != null) ListNotice("\"${itemName(existing)}\" đã có ${existing.quantity.value} ${existing.unit} trong danh sách. Bạn có thể tăng số lượng thay vì thêm món trùng.")
+            state.error?.let { ListNotice(it, error = true) }
+        }
+    }, dismissButton = { TextButton({ onAction(ListAction.CancelCustom) }, enabled = !state.busy) { Text("Hủy") } },
+        confirmButton = { TextButton({ onAction(ListAction.SaveCustom) }, enabled = !state.busy && custom.valid) {
+            Text(if (existing != null && custom.valid) "Tăng lên ${custom.mergedQuantity(existing)}" else "Thêm món")
+        } })
+}
+
 @Composable private fun BudgetCard(plan: ShoppingPlan, count: Int) {
     val colors = MaterialTheme.colorScheme; val s = plan.budgetSummary; val over = s.remainingBudget.amount.signum() < 0
     Surface(shape = RoundedCornerShape(20.dp), color = colors.surfaceContainerLowest) {
@@ -236,7 +271,6 @@ private fun LazyListScope.finalized(view: ShoppingPlanView, references: PlanUiSt
 
 @Composable private fun EditableItem(item: ShoppingItem, retailer: String, busy: Boolean, onAction: (ListAction) -> Unit) {
     val colors = MaterialTheme.colorScheme; val name = itemName(item)
-    val step = item.selectedPriceSnapshot?.product?.quantityStep?.decimal() ?: BigDecimal.ONE
     Surface(shape = RoundedCornerShape(16.dp), color = colors.surfaceContainerLowest) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.Top) {
@@ -254,7 +288,7 @@ private fun LazyListScope.finalized(view: ShoppingPlanView, references: PlanUiSt
                 Spacer(Modifier.weight(1f))
                 Surface(shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, colors.outlineVariant)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton({ onAction(ListAction.Quantity(item.id, false)) }, enabled = !busy && item.quantity.decimal() > step) {
+                        IconButton({ onAction(ListAction.Quantity(item.id, false)) }, enabled = !busy) {
                             Text("−", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { contentDescription = "Giảm số lượng $name" })
                         }
                         Text(item.quantity.value, Modifier.widthIn(min = 28.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
@@ -302,7 +336,7 @@ private fun LazyListScope.finalized(view: ShoppingPlanView, references: PlanUiSt
 
 @Composable private fun PriceText(item: ShoppingItem) {
     val price = item.selectedPriceSnapshot?.price
-    if (price == null) { Text("Chưa có giá", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error); return }
+    if (price == null) { Text("Chưa có giá · ${item.unit}", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error); return }
     val unit = item.selectedPriceSnapshot?.product?.packageLabel ?: item.unit
     Text("${planMoney(price.amount.toPlainString(), price.currency)} / $unit" + (item.subtotal?.takeIf { item.quantity.decimal().compareTo(BigDecimal.ONE) != 0 }
         ?.let { " = ${planMoney(it.amount.toPlainString(), it.currency)}" } ?: ""), style = MaterialTheme.typography.titleSmall,
@@ -352,7 +386,7 @@ internal fun groups(items: List<ShoppingItem>): List<Pair<String?, List<Shopping
 internal fun storeCount(view: ShoppingPlanView) = view.items.mapNotNull { it.selectedPriceSnapshot?.let { o -> o.storeId ?: o.retailerId } }.distinct().size
 internal fun itemName(item: ShoppingItem) = item.selectedPriceSnapshot?.product?.name ?: item.customName ?: "Sản phẩm"
 internal fun priorityLabel(value: String) = when (value) { "ESSENTIAL" -> "Thiết yếu"; "OPTIONAL" -> "Tùy chọn"; else -> "Nên mua" }
-private fun retailerLabel(id: String?, references: PlanUiState) = if (id == null) "Món tự thêm" else references.retailers.firstOrNull { it.id == id }?.name ?: "Nơi mua đã chọn"
+private fun retailerLabel(id: String?, references: PlanUiState) = if (id == null) "Món tự thêm · chưa ghép sản phẩm" else references.retailers.firstOrNull { it.id == id }?.name ?: "Nơi mua đã chọn"
 private fun used(plan: ShoppingPlan): BigDecimal = plan.budgetSummary.selectedTotal.amount.divide(plan.budget.amount, 4, RoundingMode.HALF_UP)
 private fun percent(plan: ShoppingPlan) = used(plan).movePointRight(2).setScale(1, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString() + "%"
 private fun warningText(warning: ShoppingWarning, summary: BudgetSummary) = when (warning.code) {

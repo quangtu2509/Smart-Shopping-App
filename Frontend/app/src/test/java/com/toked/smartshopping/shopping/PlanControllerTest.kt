@@ -52,17 +52,19 @@ class PlanControllerTest {
         var deleteFailure: Exception? = null
         override suspend fun deletePlan(id: String, version: Int) { deletes += id to version; deleteFailure?.let { throw it } }
     }
-    @Test fun deleteAsksFirstSkipsFinalizedPlansAndTreatsGoneAsDeleted() = runTest {
-        val g = Gateway(); g.pages = listOf(samplePlan("a").plan, samplePlan("b", version = 4).plan, samplePlan("final").plan.copy(revision = 1))
+    @Test fun deleteAsksFirstSkipsPlansBeingShoppedAndTreatsGoneAsDeleted() = runTest {
+        val g = Gateway(); g.pages = listOf(samplePlan("a").plan, samplePlan("b", version = 4).plan, samplePlan("final").plan.copy(revision = 1, status = PlanState.COMPLETED),
+            samplePlan("shopping").plan.copy(revision = 1, status = PlanState.IN_PROGRESS))
         val c = controller(g); c.home("owner")
-        c.onAction(PlanAction.Delete("final")); assertNull(c.state.value.confirmDelete)
+        c.onAction(PlanAction.Delete("shopping")); assertNull(c.state.value.confirmDelete)
+        c.onAction(PlanAction.Delete("final")); assertEquals("final", c.state.value.confirmDelete?.id)
         c.onAction(PlanAction.Delete("b")); assertTrue(g.deletes.isEmpty())
         c.onAction(PlanAction.CancelDelete); assertNull(c.state.value.confirmDelete); assertTrue(g.deletes.isEmpty())
         c.onAction(PlanAction.Delete("b")); c.onAction(PlanAction.ConfirmDelete)
-        assertEquals(listOf("b" to 4), g.deletes); assertEquals(listOf("a", "final"), c.state.value.plans.map { it.id })
+        assertEquals(listOf("b" to 4), g.deletes); assertEquals(listOf("a", "final", "shopping"), c.state.value.plans.map { it.id })
         g.deleteFailure = AuthFailure.Http(404, "RESOURCE_NOT_FOUND", emptyMap(), null)
         c.onAction(PlanAction.Delete("a")); c.onAction(PlanAction.ConfirmDelete)
-        assertEquals(listOf("final"), c.state.value.plans.map { it.id }); assertNull(c.state.value.plansError)
+        assertEquals(listOf("final", "shopping"), c.state.value.plans.map { it.id }); assertNull(c.state.value.plansError)
         g.pages = listOf(samplePlan("c").plan); c.onAction(PlanAction.ReloadPlans)
         g.deleteFailure = AuthFailure.Http(409, "VERSION_CONFLICT", emptyMap(), null)
         c.onAction(PlanAction.Delete("c")); c.onAction(PlanAction.ConfirmDelete)
