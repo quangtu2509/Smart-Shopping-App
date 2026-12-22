@@ -178,6 +178,15 @@ class PlanControllerTest {
         assertNull(c.state.value.referenceError); assertEquals("750000", c.state.value.draft.budget)
         assertEquals(3, c.state.value.maxStores)
     }
+    @Test fun continuingWhileReferencesLoadSaysLoadingNotFailure() = runTest {
+        val g = Gateway().apply { referenceGate = CompletableDeferred() }; val c = controller(g)
+        c.onAction(PlanAction.New); c.onAction(PlanAction.Budget("500000")); c.onAction(PlanAction.Continue)
+        c.onAction(PlanAction.Continue)
+        assertEquals("Đang tải danh sách nơi mua. Chờ một chút rồi thử lại.", c.state.value.errors["selections"])
+        g.referenceGate!!.complete(Unit)
+        c.onAction(PlanAction.Retailer("r1")); c.onAction(PlanAction.Continue)
+        assertEquals(PlanStep.CATEGORIES, c.state.value.step)
+    }
     @Test fun branchesPreloadEveryPageWithReferencesAndGroupByRetailer() = runTest {
         val g = Gateway().apply { storeCursor = "page-2" }; val c = controller(g); c.onAction(PlanAction.New)
         assertEquals(listOf(Triple(null, "", null), Triple(null, "", "page-2")), g.queries)

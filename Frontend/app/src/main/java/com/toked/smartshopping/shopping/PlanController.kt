@@ -179,9 +179,12 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
         val choices = change(state.value.draft.selections)
         val limit = state.value.maxStores
         if (limit == null || choices.size > limit) {
-            mutable.update { it.copy(errors = it.errors + ("selections" to if (limit == null) "Chưa tải được giới hạn cửa hàng. Hãy thử lại." else "Chỉ chọn tối đa $limit nơi mua. Bỏ bớt một lựa chọn trước.")) }
+            mutable.update { it.copy(errors = it.errors + ("selections" to if (limit == null) limitMissing(it) else "Chỉ chọn tối đa $limit nơi mua. Bỏ bớt một lựa chọn trước.")) }
         } else edit { it.copy(selections = choices) }
     }
+    /** The store limit arrives with the references; while they load, say so instead of reporting a failure. */
+    private fun limitMissing(s: PlanUiState) = if (s.referencesLoading) "Đang tải danh sách nơi mua. Chờ một chút rồi thử lại." else "Chưa tải được giới hạn cửa hàng. Hãy thử lại."
+    private fun draftErrors(s: PlanUiState) = s.draft.errors(s.maxStores).let { e -> if (s.maxStores == null) e + ("selections" to limitMissing(s)) else e }
     private fun back() {
         val s = state.value
         if (s.listOpen) { if (!list.back()) { list.close(); mutable.update { it.copy(listOpen = false) } }; return }
@@ -212,7 +215,7 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
     private fun next() {
         val s = state.value
         if (s.frozen) return
-        val errors = s.draft.errors(s.maxStores)
+        val errors = draftErrors(s)
         val field = when (s.step) { PlanStep.BUDGET -> "budget"; PlanStep.STORES -> "selections"; PlanStep.CATEGORIES, PlanStep.CLOSED, PlanStep.DETAIL -> null }
         if (field != null && errors[field] != null) { mutable.update { it.copy(errors = mapOf(field to errors.getValue(field))) }; return }
         when (s.step) {
@@ -311,7 +314,7 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
     private fun save() {
         val s = state.value
         if (s.saving || s.opening || s.retrySeconds > 0 || s.step != PlanStep.CATEGORIES) return
-        val errors = s.draft.errors(s.maxStores)
+        val errors = draftErrors(s)
         if (errors.isNotEmpty()) { mutable.update { it.copy(errors = errors) }; return }
         val template = s.template?.takeIf { !s.editing }
         val mutation = s.pending ?: PlanMutation(UUID.randomUUID().toString(), if (template != null)

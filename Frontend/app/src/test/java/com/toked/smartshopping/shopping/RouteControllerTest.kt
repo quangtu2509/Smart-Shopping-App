@@ -183,4 +183,13 @@ class RouteControllerTest {
         assertEquals("https://www.google.com/maps/dir/?api=1&destination=10.8,106.65&waypoints=10.77,106.7&travelmode=two-wheeler", url)
         assertEquals("https://www.google.com/maps/dir/?api=1&destination=10.77,106.7&travelmode=two-wheeler", googleMapsDirectionsUrl(route()))
     }
+
+    @Test fun locationAsksFusedFirstThenFallsBackWithoutDisabledProviders() {
+        val all: (String) -> Boolean = { true }
+        assertEquals(listOf("fused", "network", "gps"), locationProviders(31, fine = true, enabled = all))
+        assertEquals(listOf("network", "gps"), locationProviders(30, fine = true, enabled = all))
+        assertEquals(listOf("fused", "network"), locationProviders(34, fine = false, enabled = all))
+        assertEquals(listOf("fused", "gps"), locationProviders(34, fine = true) { it != "network" })
+        assertEquals(emptyList<String>(), locationProviders(34, fine = true) { false })
+    }
 }

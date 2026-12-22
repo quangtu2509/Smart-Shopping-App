@@ -17,6 +17,14 @@ class SessionControllerTest {
     private fun item(id: String, status: String = "PENDING") = SessionItem(id, "Món $id", "r1", null, Quantity.parse("1"), "hộp", "RECOMMENDED", Money("VND", BigDecimal("15000")), status)
     private fun session(version: Int = 1) = ShoppingSession("s1", version, "plan-one", "IN_PROGRESS", listOf(item("a"), item("b")),
         samplePlan().plan.budgetSummary, Money("VND", BigDecimal.ZERO), true, null)
+    @org.junit.Test fun checklistFollowsRouteOrderAndKeepsCustomItemsLast() {
+        fun at(id: String, retailer: String?) = item(id).copy(retailerId = retailer)
+        fun stop(seq: Int, retailer: String) = RouteStop("st$seq", seq, retailer, "Stop $seq", null, GeoPoint(10.0, 106.0), "GEOAPIFY:$seq", 0.0, 0.0)
+        val items = listOf(at("custom", null), at("bhx", "r2"), at("wm", "r1"), at("lotte", "r3"))
+        val route = ShoppingRoute("route", "ACTIVE", listOf(stop(2, "r2"), stop(1, "r1")), emptyList(), 0.0, 0.0, emptyList(), emptyList(), emptyList())
+        assertEquals(listOf("r1", "r2", "r3", null), checklistGroups(session().copy(items = items, route = route)).map { it.first })
+        assertEquals(listOf("r2", "r1", "r3", null), checklistGroups(session().copy(items = items)).map { it.first })
+    }
     private fun finalized() = samplePlan(version = 5).let { it.copy(plan = it.plan.copy(status = PlanState.FINALIZED, revision = 1), currentFinalizedRevision = 1) }
     private class Gateway(var current: ShoppingSession) : PlanGateway {
         val starts = mutableListOf<PlanMutation>(); val outcomes = mutableListOf<Pair<String, JSONObject>>(); val completes = mutableListOf<JSONObject>()

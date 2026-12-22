@@ -271,16 +271,27 @@ internal fun openGoogleMaps(context: Context, route: ShoppingRoute) {
 private fun hasLocation(context: Context) = listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
     .any { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
 
-/** One fix from the first enabled provider; null when location is off or unavailable. */
+/**
+ * Providers to ask, in order. FUSED (API 31+) combines every source; otherwise NETWORK answers fastest with coarse permission.
+ * An enabled provider can still have no fix (emulators, indoors), so the caller falls through to the next one.
+ */
+@SuppressLint("InlinedApi") // FUSED is only listed when sdk >= 31; lint cannot see the guard through the parameter.
+internal fun locationProviders(sdk: Int, fine: Boolean, enabled: (String) -> Boolean): List<String> = listOfNotNull(
+    LocationManager.FUSED_PROVIDER.takeIf { sdk >= 31 }, LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER.takeIf { fine },
+).filter(enabled)
+
+/** One fix from the first provider that has one; null when location is off or no provider answers. */
 @SuppressLint("MissingPermission")
 private fun currentLocation(context: Context, result: (GeoPoint?) -> Unit) {
     val manager = context.getSystemService(LocationManager::class.java)
     val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-    // NETWORK answers quickly and needs only coarse permission; GPS (fine only) is the fallback.
-    val provider = listOfNotNull(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER.takeIf { fine })
-        .firstOrNull { runCatching { manager.isProviderEnabled(it) }.getOrDefault(false) }
-    if (provider == null || !hasLocation(context)) { result(null); return }
-    LocationManagerCompat.getCurrentLocation(manager, provider, CancellationSignal(), ContextCompat.getMainExecutor(context)) { location ->
-        result(location?.let { GeoPoint(it.latitude, it.longitude) })
+    val providers = locationProviders(android.os.Build.VERSION.SDK_INT, fine) { runCatching { manager.isProviderEnabled(it) }.getOrDefault(false) }
+    fun ask(index: Int) {
+        val provider = providers.getOrNull(index)
+        if (provider == null || !hasLocation(context)) { result(null); return }
+        LocationManagerCompat.getCurrentLocation(manager, provider, CancellationSignal(), ContextCompat.getMainExecutor(context)) { location ->
+            if (location == null) ask(index + 1) else result(GeoPoint(location.latitude, location.longitude))
+        }
     }
+    ask(0)
 }

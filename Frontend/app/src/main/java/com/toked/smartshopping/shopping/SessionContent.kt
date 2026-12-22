@@ -26,6 +26,13 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+/** Checklist groups by place, in the route's visiting order when there is one; custom items (no place) last. */
+internal fun checklistGroups(session: ShoppingSession): List<Pair<String?, List<SessionItem>>> {
+    val order = session.route?.stops?.sortedBy { it.sequence }?.map { it.retailerId }.orEmpty()
+    return session.items.groupBy { it.storeName ?: it.retailerId }.toList()
+        .sortedWith(compareBy({ it.first == null }, { order.indexOf(it.second.first().retailerId).let { i -> if (i < 0) order.size else i } }))
+}
+
 /** Checklist while shopping, then the completed History. Totals are server values; a missing price is named, never 0 ₫. */
 @Composable
 fun SessionContent(state: SessionUiState, references: PlanUiState, onAction: (SessionAction) -> Unit, modifier: Modifier = Modifier) {
@@ -65,9 +72,13 @@ fun SessionContent(state: SessionUiState, references: PlanUiState, onAction: (Se
                                 Text("Dẫn đường bằng Google Maps")
                             }
                         } }
-                        session.items.groupBy { it.storeName ?: it.retailerId }.toList().sortedBy { it.first == null }.forEach { (place, group) ->
+                        checklistGroups(session).forEach { (place, group) ->
                             item(key = "place-$place") {
-                                Text(group.first().storeName ?: references.retailers.firstOrNull { it.id == place }?.name ?: if (place == null) "Món tự thêm" else "Nơi mua đã chọn",
+                                val retailer = group.first().retailerId
+                                // The route's branch name needs no reference load, so the header never flashes a placeholder.
+                                Text(group.first().storeName ?: session.route?.stops?.firstOrNull { it.retailerId == retailer }?.name
+                                    ?: references.retailers.firstOrNull { it.id == retailer }?.name
+                                    ?: when { place == null -> "Món tự thêm"; references.referencesLoading -> "Đang tải tên nơi mua…"; else -> "Nơi mua đã chọn" },
                                     Modifier.padding(top = 6.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             }
                             items(group, key = { it.id }) { ChecklistItem(it, state.busy, onAction) }
