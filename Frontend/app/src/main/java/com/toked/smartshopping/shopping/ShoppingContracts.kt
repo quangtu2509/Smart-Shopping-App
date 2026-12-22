@@ -37,7 +37,7 @@ data class ShoppingPlanView(val plan: ShoppingPlan, val items: List<ShoppingItem
     val activeRouteId: String?, val warnings: List<ShoppingWarning>)
 /** Checklist line from the Session snapshot: name/price/store are what was finalized, not the live catalog. */
 data class SessionItem(val id: String, val name: String, val retailerId: String?, val storeName: String?, val quantity: Quantity, val unit: String,
-    val priority: String, val price: Money?, val status: String)
+    val priority: String, val price: Money?, val status: String, val categoryId: String? = null, val productId: String? = null)
 data class ShoppingSession(val id: String, val version: Int, val planId: String, val status: String, val items: List<SessionItem>,
     val budget: BudgetSummary, val purchasedTotal: Money, val purchasedComplete: Boolean, val historyId: String?, val route: ShoppingRoute? = null)
 data class GeoPoint(val latitude: Double, val longitude: Double)
@@ -56,7 +56,14 @@ data class HistoryPage(val items: List<ShoppingHistory>, val nextCursor: String?
 data class TemplateItem(val id: String, val name: String, val quantity: Quantity, val unit: String, val priority: String)
 data class ShoppingTemplate(val id: String, val version: Int, val name: String, val items: List<TemplateItem>, val createdAt: String)
 data class TemplatePage(val items: List<ShoppingTemplate>, val nextCursor: String?)
-/** API-TEMPLATE-06 match. Only EXACT carries candidates; MISSING stays a need without a price. */
+/** COMPARE-01: same name words at several chains. `unit` (kg/l) labels unitPrice; `cheapestId` is null when prices are not comparable. */
+data class ComparisonGroup(val name: String, val offers: List<Offer>, val equivalent: Boolean, val unit: String?, val cheapestId: String?)
+data class ComparisonPage(val groups: List<ComparisonGroup>, val nextCursor: String?)
+/** API-SESSION-04: nothing in the Session has changed yet. */
+data class ItemProposal(val id: String, val inputVersion: Int, val routeRequired: Boolean, val warnings: List<ShoppingWarning>)
+/** API-ROUTE-04: deltas compare with what is left of the current route. */
+data class RouteProposal(val id: String, val route: ShoppingRoute?, val metersDelta: Double?, val secondsDelta: Double?, val error: String?)
+/** API-TEMPLATE-06 match. EQUIVALENT candidates need the User's explicit choice; MISSING stays a need without a price. */
 data class ReuseMatch(val templateItemId: String, val type: String, val candidates: List<Offer>)
 data class ReuseRun(val id: String, val planId: String, val status: String, val items: List<TemplateItem>, val matches: List<ReuseMatch>, val error: String?)
 class InvalidShoppingResponse : Exception("Invalid shopping response")
@@ -143,6 +150,17 @@ object ShoppingContracts {
         val error = if (json.isNull("error")) null else json.getJSONObject("error")
         return RouteRun(text(json,"id"),status,route,error?.let { text(it,"code") },error?.let { text(it,"message") },strings(json.getJSONArray("missing_retailer_ids")))
     }
+    internal fun comparisons(json: JSONObject) = ComparisonPage(array(json,"groups") { g ->
+        ComparisonGroup(text(g.getJSONObject("product"),"name"),array(g,"offers") { offer(it) }.also { require(it.isNotEmpty()) },
+            text(g,"match_type").also { require(it in setOf("EXACT","EQUIVALENT","UNMATCHED")) }!="EXACT",optional(g,"unit_price_unit"),optional(g,"cheapest_offer_id"))
+    },optional(json,"next_cursor"))
+    internal fun itemProposal(json: JSONObject) = ItemProposal(text(json,"id"),integer(json,"input_version"),flag(json,"route_recalculation_required"),warnings(json))
+    internal fun routeProposal(json: JSONObject): RouteProposal {
+        val ready = text(json,"status").also { require(it in setOf("READY","FAILED")) }=="READY"
+        fun delta(field: String) = if (json.isNull(field)) null else json.getDouble(field)
+        return RouteProposal(text(json,"id"),if (ready) route(json.getJSONObject("proposed_route")) else null,delta("distance_delta_meters"),delta("duration_delta_seconds"),
+            if (json.isNull("error")) null else text(json.getJSONObject("error"),"message")).also { require(ready==(it.error==null)) }
+    }
     internal fun history(json: JSONObject): ShoppingHistory {
         val currency = text(json,"currency")
         return ShoppingHistory(text(json,"id"),text(json,"plan_id"),sessionItems(json,"final_items",currency),money(json,"final_purchased_total",currency),
@@ -154,7 +172,7 @@ object ShoppingContracts {
         val name = if (item.isNull("product_snapshot")) text(item,"custom_name") else text(item.getJSONObject("product_snapshot"),"name")
         SessionItem(text(item,"id"),name,optional(item,"retailer_id"),if (item.isNull("store_snapshot")) null else text(item.getJSONObject("store_snapshot"),"name"),
             Quantity.parse(text(item,"quantity")),text(item,"unit"),priority(item),snapshot?.price,
-            text(item,"status").also { require(it in setOf("PENDING","PURCHASED","REMOVED_BY_USER","REPLACED","SKIPPED_AT_COMPLETION")) })
+            text(item,"status").also { require(it in setOf("PENDING","PURCHASED","REMOVED_BY_USER","REPLACED","SKIPPED_AT_COMPLETION")) },optional(item,"category_id"),optional(item,"product_id"))
     }.also { items -> require(items.map { it.id }.distinct().size==items.size) }
     internal fun template(json: JSONObject) = ShoppingTemplate(text(json,"id"),integer(json,"version").also { require(it>0) },text(json,"name"),
         array(json,"items") { TemplateItem(text(it,"id"),text(it,"name"),Quantity.parse(text(it,"quantity")),text(it,"unit"),priority(it)) }.also { require(it.isNotEmpty()) },

@@ -9,8 +9,8 @@ import java.time.Instant
 import java.util.UUID
 
 /** Only available inside ShoppingData.mutate; callers must not retain this transaction-scoped object. */
-class ShoppingWrite internal constructor(c: Connection, owner: UUID, private val clock: Clock,
-    private val customQuantitySteps: Map<String, String>) : ShoppingRead(c, owner) {
+class ShoppingWrite internal constructor(c: Connection, owner: UUID, clock: Clock,
+    private val customQuantitySteps: Map<String, String>) : ShoppingRead(c, owner, clock) {
     private fun expect(p: PlanRow, expected: Int) {
         if (expected != p.version) throw ApiFailure(409, "VERSION_CONFLICT", details = buildJsonObject { put("current_version", p.version) })
     }
@@ -145,35 +145,39 @@ class ShoppingWrite internal constructor(c: Connection, owner: UUID, private val
         advance(p, p.status, "BUDGET_CHANGED")
         return plan(id)
     }
+    /** The offer as the User saw it: same price version, in stock, inside the Plan's places and categories, with price metadata. */
+    private fun chosenOffer(p: PlanRow, ref: OfferRef, expectedVersion: String?): SelectedOffer {
+        val id = p.id
+        val selected = selected(ref); val offer = selected.offer
+        if (offer.version != expectedVersion) throw ApiFailure(409, "PRICE_CHANGED")
+        if (offer.stock_status == StockStatus.OUT_OF_STOCK) throw ApiFailure(409, "OFFER_UNAVAILABLE")
+        if (offer.currency != p.currency) invalid("currency", "CURRENCY_MISMATCH")
+        // A branch also accepts its chain's retailer-scoped offers; the catalog lists them with RETAILER_PRICE_NOT_STORE_CONFIRMED.
+        val inContext = selections(id).any { selection ->
+            if (selection.store_id != null) selection.store_id == offer.store_id || (offer.store_id == null && selection.retailer_id != null && selection.retailer_id == offer.retailer_id)
+            else selection.retailer_id != null && selection.retailer_id == offer.retailer_id
+        }
+        val planCategories = categories(id)
+        // Same rule as the catalog page: a CATALOG offer is in context when any of its entry categories overlaps the Plan,
+        // not only the product's first (primary) category.
+        val inCategory = selected.category in planCategories || (offer.ref.kind == OfferKind.CATALOG &&
+            query(c, "SELECT 1 FROM catalog_entries WHERE offer_id=? AND category_ids && ?::text[]", offer.ref.id, c.createArrayOf("text", planCategories.toTypedArray()))
+                .use { s -> s.executeQuery().use { it.next() } })
+        if (!inContext || !inCategory) invalid("offer_ref", "OUTSIDE_PLAN_CONTEXT")
+        if (offer.price != null) {
+            money.amount(offer.price, p.currency)
+            if (offer.source.isNullOrBlank() || offer.observed_at == null || offer.freshness == Freshness.UNKNOWN) throw ApiFailure(422, "OFFER_METADATA_INCOMPLETE")
+            val observed = try { Instant.parse(offer.observed_at) } catch (_: java.time.format.DateTimeParseException) { throw ApiFailure(422, "OFFER_METADATA_INCOMPLETE") }
+            if (observed > clock.instant()) throw ApiFailure(422, "OFFER_METADATA_INCOMPLETE")
+        }
+        return selected
+    }
     fun addItem(id: UUID, expected: Int, input: ItemInput): PlanView {
         val p = row(id); expect(p, expected); editable(p)
         if (p.status == PlanStatus.DRAFT) throw ApiFailure(409, "INVALID_STATE")
         if ((input.offer_ref == null) == input.custom_name.isNullOrBlank()) invalid("offer_ref", "CHOOSE_OFFER_OR_CUSTOM_NAME")
-        val selected = input.offer_ref?.let(::selected)
+        val selected = input.offer_ref?.let { chosenOffer(p, it, input.expected_offer_version) }
         val offer = selected?.offer
-        if (selected != null && offer != null) {
-            if (offer.version != input.expected_offer_version) throw ApiFailure(409, "PRICE_CHANGED")
-            if (offer.stock_status == StockStatus.OUT_OF_STOCK) throw ApiFailure(409, "OFFER_UNAVAILABLE")
-            if (offer.currency != p.currency) invalid("currency", "CURRENCY_MISMATCH")
-            // A branch also accepts its chain's retailer-scoped offers; the catalog lists them with RETAILER_PRICE_NOT_STORE_CONFIRMED.
-            val inContext = selections(id).any { selection ->
-                if (selection.store_id != null) selection.store_id == offer.store_id || (offer.store_id == null && selection.retailer_id != null && selection.retailer_id == offer.retailer_id)
-                else selection.retailer_id != null && selection.retailer_id == offer.retailer_id
-            }
-            val planCategories = categories(id)
-            // Same rule as the catalog page: a CATALOG offer is in context when any of its entry categories overlaps the Plan,
-            // not only the product's first (primary) category.
-            val inCategory = selected.category in planCategories || (offer.ref.kind == OfferKind.CATALOG &&
-                query(c, "SELECT 1 FROM catalog_entries WHERE offer_id=? AND category_ids && ?::text[]", offer.ref.id, c.createArrayOf("text", planCategories.toTypedArray()))
-                    .use { s -> s.executeQuery().use { it.next() } })
-            if (!inContext || !inCategory) invalid("offer_ref", "OUTSIDE_PLAN_CONTEXT")
-            if (offer.price != null) {
-                money.amount(offer.price, p.currency)
-                if (offer.source.isNullOrBlank() || offer.observed_at == null || offer.freshness == Freshness.UNKNOWN) throw ApiFailure(422, "OFFER_METADATA_INCOMPLETE")
-                val observed = try { Instant.parse(offer.observed_at) } catch (_: java.time.format.DateTimeParseException) { throw ApiFailure(422, "OFFER_METADATA_INCOMPLETE") }
-                if (observed > clock.instant()) throw ApiFailure(422, "OFFER_METADATA_INCOMPLETE")
-            }
-        }
         val unit = selected?.unit ?: input.unit?.trim()?.takeIf { it.isNotEmpty() } ?: invalid("unit", "REQUIRED")
         if (selected != null && input.unit != null && input.unit != unit) invalid("unit", "UNIT_MISMATCH")
         val step = selected?.step ?: customQuantitySteps[unit] ?: "1"
@@ -282,12 +286,7 @@ class ShoppingWrite internal constructor(c: Connection, owner: UUID, private val
         planStatus(p, PlanStatus.IN_PROGRESS, "SESSION_STARTED")
         return session(sessionId)
     }
-    private fun openSession(id: UUID, expected: Int): SessionRow {
-        val s = sessionRow(id, lock = true)
-        if (s.status != "IN_PROGRESS") throw ApiFailure(409, "INVALID_STATE", details = buildJsonObject { put("history_id", historyId(id)) })
-        if (s.version != expected) throw ApiFailure(409, "VERSION_CONFLICT", details = buildJsonObject { put("current_version", s.version) })
-        return s
-    }
+    private fun openSession(id: UUID, expected: Int): SessionRow = openVersion(sessionRow(id, lock = true), expected)
     /** API-SESSION-03: tick, remove and their undo. One side of every transition is PENDING; no price is asked or accepted. */
     fun itemOutcome(sessionId: UUID, itemId: UUID, expected: Int, status: ItemOutcome): SessionView {
         openSession(sessionId, expected)
@@ -299,6 +298,76 @@ class ShoppingWrite internal constructor(c: Connection, owner: UUID, private val
         val userOutcomes = setOf(ItemOutcome.PENDING, ItemOutcome.PURCHASED, ItemOutcome.REMOVED_BY_USER)
         if (current !in userOutcomes || status !in userOutcomes || (current != ItemOutcome.PENDING && status != ItemOutcome.PENDING)) throw ApiFailure(409, "INVALID_STATE")
         execute(c, "UPDATE shopping_session_items SET status=? WHERE session_id=? AND id=?", status.name, sessionId, itemId)
+        execute(c, "UPDATE shopping_sessions SET version=version+1 WHERE id=?", sessionId)
+        return session(sessionId)
+    }
+    private fun changedItem(proposal: ItemChangeProposal, chosen: SelectedOffer) = SessionItemSnapshot(UUID.randomUUID().toString(), null, chosen.product?.id,
+        chosen.product, chosen.customName, chosen.category, proposal.offer_ref, chosen.offer.retailer_id, chosen.offer.store_id, chosen.store, proposal.quantity,
+        chosen.unit, proposal.priority, chosen.offer, ItemOutcome.PENDING,
+        if (proposal.kind == ChangeKind.ADD) ItemOrigin.ADDED_DURING_SHOPPING else ItemOrigin.REPLACEMENT, proposal.item_id)
+    /**
+     * API-SESSION-04. Nothing in the Session changes and its version stays; a new proposal replaces the previous one.
+     * Offers must be in the Plan's places, so a change can never need a fourth store (BR-54C).
+     */
+    fun createItemProposal(sessionId: UUID, expected: Int, kind: ChangeKind, itemId: UUID?, input: ItemInput, priority: Priority?): ItemChangeProposal {
+        // Plan before Session: the same lock order as startSession.
+        val p = row(sessionRow(sessionId).planId); val s = openSession(sessionId, expected)
+        if ((kind == ChangeKind.REPLACE) != (itemId != null)) invalid("item_id", if (itemId == null) "REQUIRED" else "NOT_ALLOWED")
+        val items = sessionItems(sessionId)
+        val old = itemId?.let { id -> items.find { it.id == id.toString() } ?: throw ApiFailure(404, "RESOURCE_NOT_FOUND") }
+        if (old != null && old.status != ItemOutcome.PENDING) throw ApiFailure(409, "INVALID_STATE")
+        val chosen = chosenOffer(p, input.offer_ref ?: invalid("offer_ref", "REQUIRED"), input.expected_offer_version)
+        val route = sessionRoute(sessionId)
+        val draft = ItemChangeProposal(UUID.randomUUID().toString(), sessionId.toString(), s.version, kind, old?.id, input.offer_ref, chosen.offer.version,
+            chosen.offer.retailer_id, chosen.offer.store_id, money.quantity(input.quantity, chosen.step).stripTrailingZeros().toPlainString(),
+            priority ?: old?.priority ?: Priority.RECOMMENDED,
+            // A private store has no retailer and therefore no stop; its items stay checklist-only, like custom items.
+            route != null && chosen.offer.retailer_id != null && route.stops.none { it.retailer_id == chosen.offer.retailer_id },
+            clock.instant().plusSeconds(600).toString(), emptyList())
+        val after = items.filter { it.id != old?.id } + changedItem(draft, chosen)
+        val proposal = draft.copy(warnings = money.sessionSummary(s.budget, s.currency, after).warnings.filter { it.code == "OVER_BUDGET" })
+        execute(c, "DELETE FROM shopping_item_proposals WHERE session_id=?", sessionId)
+        execute(c, "INSERT INTO shopping_item_proposals(id,session_id,payload) VALUES (?,?,?::jsonb)", UUID.fromString(proposal.id), sessionId, shoppingJson.encodeToString(proposal))
+        return proposal
+    }
+    /** API-SESSION-07: the items, active route and Session version stay as they were. */
+    fun rejectItemProposal(sessionId: UUID, proposalId: UUID, expected: Int) {
+        openSession(sessionId, expected); itemProposal(sessionId, proposalId)
+        execute(c, "DELETE FROM shopping_item_proposals WHERE id=?", proposalId)
+    }
+    /** API-ROUTE-04 commit, after the map I/O. Only the proposal row changes; the active route is untouched. */
+    internal fun saveRouteProposal(sessionId: UUID, expected: Int, proposalId: UUID, start: Coordinate, added: String,
+        planned: com.toked.smartshopping.backend.map.PlannedRoute?, before: com.toked.smartshopping.backend.map.RouteLine?, failure: String?): RouteUpdateProposal {
+        val s = openSession(sessionId, expected)
+        val proposal = liveProposal(sessionId, proposalId, s.version)
+        val current = sessionRoute(sessionId) ?: throw ApiFailure(409, "INVALID_STATE")
+        val id = UUID.randomUUID()
+        val route = planned?.let { routeView(id, s.planId, s.revision, start, current.travel_mode, it.copy(missingRetailerIds = current.missing_retailer_ids - added),
+            current.warnings.firstOrNull { w -> w.code == "STORE_SKIPPED" }?.affected_ids.orEmpty() - added, clock.instant()) }
+        val result = RouteUpdateProposal(id.toString(), proposal.id, sessionId.toString(), s.version, if (route == null) "FAILED" else "READY", route,
+            route?.let { it.distance_meters - (before?.distanceMeters ?: 0.0) }, route?.let { it.duration_seconds - (before?.durationSeconds ?: 0.0) },
+            proposal.expires_at, failure?.let(::routeError), route?.warnings.orEmpty())
+        execute(c, "UPDATE shopping_item_proposals SET route_proposal=?::jsonb WHERE id=?", shoppingJson.encodeToString(result), proposalId)
+        return result
+    }
+    /** API-SESSION-06: new item, old item REPLACED, route switch and one version step commit together or not at all. */
+    fun confirmItemProposal(sessionId: UUID, proposalId: UUID, expected: Int, routeProposalId: UUID?, acceptRoute: Boolean): SessionView {
+        val p = row(sessionRow(sessionId).planId); val s = openSession(sessionId, expected)
+        val proposal = liveProposal(sessionId, proposalId, s.version)
+        val chosen = chosenOffer(p, proposal.offer_ref, proposal.expected_offer_version)
+        if (proposal.route_recalculation_required) {
+            val route = routeProposalId?.takeIf { acceptRoute }?.let { routeProposal(sessionId, it) }?.proposed_route ?: throw ApiFailure(409, "ROUTE_CONFIRMATION_REQUIRED")
+            val routeId = UUID.fromString(route.id)
+            execute(c, "UPDATE shopping_artifacts SET status='INVALIDATED' WHERE id=(SELECT route_id FROM shopping_sessions WHERE id=?)", sessionId)
+            insertRoute(routeId, p, s.revision, "ACTIVE", route, null, route.missing_retailer_ids, Instant.parse(route.created_at))
+            execute(c, "UPDATE shopping_sessions SET route_id=? WHERE id=?", routeId, sessionId)
+        }
+        val item = changedItem(proposal, chosen)
+        val replaced = proposal.item_id?.let(UUID::fromString)
+        replaced?.let { execute(c, "UPDATE shopping_session_items SET status='REPLACED' WHERE session_id=? AND id=?", sessionId, it) }
+        execute(c, "INSERT INTO shopping_session_items(id,session_id,snapshot,status,origin,replaces_session_item_id) VALUES (?,?,?::jsonb,'PENDING',?,?)",
+            UUID.fromString(item.id), sessionId, shoppingJson.encodeToString(item), item.origin.name, replaced)
+        execute(c, "DELETE FROM shopping_item_proposals WHERE id=?", proposalId)
         execute(c, "UPDATE shopping_sessions SET version=version+1 WHERE id=?", sessionId)
         return session(sessionId)
     }
@@ -366,8 +435,10 @@ class ShoppingWrite internal constructor(c: Connection, owner: UUID, private val
         var version = expected
         for ((itemId, input) in matches) {
             val item = run.items.find { it.id == itemId } ?: invalid("matches", "UNKNOWN_TEMPLATE_ITEM")
-            // EXACT only: the chosen offer must be for the template's own product.
-            if (item.product_id == null || selected(input.offer_ref ?: invalid("matches", "OFFER_REQUIRED")).product?.id != item.product_id) invalid("matches", "NOT_EXACT_MATCH")
+            val ref = input.offer_ref ?: invalid("matches", "OFFER_REQUIRED")
+            // The template's own product, or one of the equivalents this run offered for it; sending it is the User's confirmation.
+            val exact = item.product_id != null && selected(ref).product?.id == item.product_id
+            if (!exact && run.result!!.matches.none { m -> m.template_item_id == itemId && m.candidate_offers.any { it.ref == ref } }) invalid("matches", "NOT_A_MATCH")
             version = addItem(planId, version, input.copy(priority = item.priority)).plan.version
         }
         return plan(planId)
@@ -381,23 +452,27 @@ class ShoppingWrite internal constructor(c: Connection, owner: UUID, private val
         val p = row(id); expect(p, expected)
         if (p.status != PlanStatus.FINALIZED || p.current != revision) throw ApiFailure(409, "INVALID_STATE")
         val runId = UUID.randomUUID(); val now = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MILLIS)
-        execute(c, "INSERT INTO shopping_artifacts(id,plan_id,input_version,kind,status) VALUES (?,?,?,'ROUTE',?)", runId, id, p.version, if (planned == null) "FAILED" else "READY")
-        val view = planned?.let { route ->
-            val missing = route.missingRetailerIds
-            RouteView(runId.toString(), id.toString(), revision, "READY", mode, start,
-                route.stops.mapIndexed { index, stop -> RouteStop(UUID.randomUUID().toString(), index + 1, stop.candidate.retailerId, stop.candidate.storeId,
-                    stop.candidate.name, stop.candidate.address, stop.candidate.location, stop.candidate.source, stop.leg.distanceMeters, stop.leg.durationSeconds) },
-                route.line.geometry, route.line.distanceMeters, route.line.durationSeconds, missing,
-                listOfNotNull(ShoppingWarning("STORE_NOT_ON_ROUTE", "Chưa tìm thấy chi nhánh cho một số nơi mua; các món đó vẫn có trong danh sách.", missing).takeIf { missing.isNotEmpty() },
-                    ShoppingWarning("STORE_SKIPPED", "Bạn đã bỏ qua một số nơi mua; các món đó vẫn có trong danh sách.", skipped).takeIf { skipped.isNotEmpty() },
-                    ShoppingWarning("ESTIMATED_TIME", "Thời gian là ước lượng, không tính tình trạng giao thông hiện tại.")),
-                listOf(StoreAttribution("© OpenStreetMap contributors", "https://www.openstreetmap.org/copyright"),
-                    StoreAttribution("Powered by Geoapify", "https://www.geoapify.com/")), now.toString())
-        }
-        execute(c, "INSERT INTO shopping_routes(id,plan_id,owner_id,plan_revision,payload,error_code,missing_retailer_ids,created_at) VALUES (?,?,?,?,?::jsonb,?,?::jsonb,?)",
-            runId, id, owner, revision, view?.let { shoppingJson.encodeToString(it) }, failure?.first,
-            shoppingJson.encodeToString(planned?.missingRetailerIds ?: failure?.second.orEmpty()), now)
+        insertRoute(runId, p, revision, if (planned == null) "FAILED" else "READY", planned?.let { routeView(runId, id, revision, start, mode, it, skipped, now) },
+            failure?.first, planned?.missingRetailerIds ?: failure?.second.orEmpty(), now)
         return routeRun(id, runId)
+    }
+    private fun routeView(runId: UUID, planId: UUID, revision: Int, start: Coordinate, mode: String, route: com.toked.smartshopping.backend.map.PlannedRoute,
+        skipped: List<String>, now: Instant): RouteView {
+        val missing = route.missingRetailerIds
+        return RouteView(runId.toString(), planId.toString(), revision, "READY", mode, start,
+            route.stops.mapIndexed { index, stop -> RouteStop(UUID.randomUUID().toString(), index + 1, stop.candidate.retailerId, stop.candidate.storeId,
+                stop.candidate.name, stop.candidate.address, stop.candidate.location, stop.candidate.source, stop.leg.distanceMeters, stop.leg.durationSeconds) },
+            route.line.geometry, route.line.distanceMeters, route.line.durationSeconds, missing,
+            listOfNotNull(ShoppingWarning("STORE_NOT_ON_ROUTE", "Chưa tìm thấy chi nhánh cho một số nơi mua; các món đó vẫn có trong danh sách.", missing).takeIf { missing.isNotEmpty() },
+                ShoppingWarning("STORE_SKIPPED", "Bạn đã bỏ qua một số nơi mua; các món đó vẫn có trong danh sách.", skipped).takeIf { skipped.isNotEmpty() },
+                ShoppingWarning("ESTIMATED_TIME", "Thời gian là ước lượng, không tính tình trạng giao thông hiện tại.")),
+            listOf(StoreAttribution("© OpenStreetMap contributors", "https://www.openstreetmap.org/copyright"),
+                StoreAttribution("Powered by Geoapify", "https://www.geoapify.com/")), now.toString())
+    }
+    private fun insertRoute(id: UUID, p: PlanRow, revision: Int, status: String, view: RouteView?, error: String?, missing: List<String>, now: Instant) {
+        execute(c, "INSERT INTO shopping_artifacts(id,plan_id,input_version,kind,status) VALUES (?,?,?,'ROUTE',?)", id, p.id, p.version, status)
+        execute(c, "INSERT INTO shopping_routes(id,plan_id,owner_id,plan_revision,payload,error_code,missing_retailer_ids,created_at) VALUES (?,?,?,?,?::jsonb,?,?::jsonb,?)",
+            id, p.id, owner, revision, view?.let { shoppingJson.encodeToString(it) }, error, shoppingJson.encodeToString(missing), now)
     }
     /** Dependency marker only; no optimization/routing provider is executed here. */
     fun registerArtifact(id: UUID, expected: Int, kind: String, status: String): UUID {

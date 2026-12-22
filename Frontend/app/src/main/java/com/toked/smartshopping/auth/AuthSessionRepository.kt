@@ -50,6 +50,7 @@ class AuthSessionRepository(private val api: AuthGateway, private val store: Ses
     override suspend fun plans(cursor: String?): PlanPage = mutex.withLock { authorized { api.plans(it, cursor) } }
     override suspend fun plan(id: String): ShoppingPlanView = mutex.withLock { authorized { api.plan(it, id) } }
     override suspend fun catalog(planId: String, filter: CatalogFilter, cursor: String?): CatalogPage = mutex.withLock { authorized { api.catalog(it,planId,filter,cursor) } }
+    override suspend fun comparisons(planId: String, filter: CatalogFilter, cursor: String?): ComparisonPage = mutex.withLock { authorized { api.comparisons(it,planId,filter,cursor) } }
     override suspend fun refreshCatalog(planId: String, intent: CatalogRefreshIntent): ShoppingPlan = mutex.withLock { authorized { api.refreshCatalog(it,planId,intent) } }
     override suspend fun productDetail(planId: String, productId: String): CatalogDetail = mutex.withLock { authorized { api.productDetail(it,planId,productId) } }
     override suspend fun savePlan(mutation: PlanMutation): ShoppingPlanView = mutex.withLock { authorized { api.savePlan(it, mutation) } }
@@ -66,6 +67,10 @@ class AuthSessionRepository(private val api: AuthGateway, private val store: Ses
     override suspend fun sessionOutcome(sessionId: String, itemId: String, mutation: PlanMutation): ShoppingSession =
         mutex.withLock { authorized { api.sessionOutcome(it, sessionId, itemId, mutation) } }
     override suspend fun completeSession(sessionId: String, mutation: PlanMutation): ShoppingHistory = mutex.withLock { authorized { api.completeSession(it, sessionId, mutation) } }
+    override suspend fun proposeItem(sessionId: String, mutation: PlanMutation): ItemProposal = mutex.withLock { authorized { api.proposeItem(it, sessionId, mutation) } }
+    override suspend fun proposeRoute(sessionId: String, mutation: PlanMutation): RouteProposal = mutex.withLock { authorized { api.proposeRoute(it, sessionId, mutation) } }
+    override suspend fun confirmItem(sessionId: String, proposalId: String, mutation: PlanMutation): ShoppingSession =
+        mutex.withLock { authorized { api.confirmItem(it, sessionId, proposalId, mutation) } }
     override suspend fun histories(cursor: String?): HistoryPage = mutex.withLock { authorized { api.histories(it, cursor) } }
     override suspend fun saveTemplate(mutation: PlanMutation): ShoppingTemplate = mutex.withLock { authorized { api.saveTemplate(it, mutation) } }
     override suspend fun templates(cursor: String?): TemplatePage = mutex.withLock { authorized { api.templates(it, cursor) } }

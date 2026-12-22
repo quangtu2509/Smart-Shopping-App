@@ -49,6 +49,17 @@ class SessionControllerTest {
             return ShoppingHistory("h1", "plan-one", current.items.map { if (it.status == "PENDING") it.copy(status = "SKIPPED_AT_COMPLETION") else it },
                 Money("VND", BigDecimal("15000")), true, "2026-11-15T03:00:00Z")
         }
+        val proposals = mutableListOf<JSONObject>(); val routes = mutableListOf<JSONObject>(); val confirms = mutableListOf<Pair<String, PlanMutation>>()
+        var routeRequired = false; var routeProposal = RouteProposal("rp", null, null, null, "Không tìm thấy chi nhánh"); var confirmFailure: Exception? = null
+        override suspend fun catalog(planId: String, filter: CatalogFilter, cursor: String?) = CatalogPage(listOf(catalogOffer()), null, "READY", emptyList(), emptyList())
+        override suspend fun proposeItem(sessionId: String, mutation: PlanMutation): ItemProposal {
+            proposals += JSONObject(mutation.body); return ItemProposal("p${proposals.size}", current.version, routeRequired, emptyList())
+        }
+        override suspend fun proposeRoute(sessionId: String, mutation: PlanMutation): RouteProposal { routes += JSONObject(mutation.body); return routeProposal }
+        override suspend fun confirmItem(sessionId: String, proposalId: String, mutation: PlanMutation): ShoppingSession {
+            confirms += proposalId to mutation; confirmFailure?.let { confirmFailure = null; throw it }
+            current = current.copy(version = current.version + 1); return current
+        }
         override suspend fun histories(cursor: String?) = HistoryPage(emptyList(), null)
         override suspend fun saveTemplate(mutation: PlanMutation): ShoppingTemplate {
             templateSaves += mutation; templateFailure?.let { templateFailure = null; throw it }
@@ -86,6 +97,66 @@ class SessionControllerTest {
         c.onAction(SessionAction.Close); assertEquals(1, counters.closed)
         c.close(); assertFalse(c.state.value.open); assertEquals("Home lists survive closing the flow", 1, c.state.value.histories.size)
         c.onAction(SessionAction.OpenHistory("h1")); assertTrue(c.state.value.open); assertEquals("h1", c.state.value.history?.id)
+    }
+    @Test fun removingAsksFirstAndReplacingConfirmsOnceWithoutARouteChange() = runTest {
+        val g = Gateway(session()); val c = controller(g); c.start(finalized())
+        c.onAction(SessionAction.AskRemove("a")); assertEquals("a", c.state.value.askRemove?.id)
+        c.onAction(SessionAction.CancelRemove); assertTrue("closing the question keeps the item pending", g.outcomes.isEmpty())
+        c.onAction(SessionAction.AskRemove("a")); c.onAction(SessionAction.StartChange("a"))
+        assertNull(c.state.value.askRemove); assertEquals("a", c.state.value.change?.replaces?.id); assertEquals(1, c.picker.state.value.items.size)
+        c.onAction(SessionAction.SubmitChange); assertTrue("nothing chosen yet", g.proposals.isEmpty())
+        c.picker.onAction(CatalogAction.Add(catalogOffer("new")))
+        val step = c.state.value.change!!.quantity; assertEquals("another unit starts from the product's own step", catalogOffer().product!!.quantityStep, step)
+        c.onAction(SessionAction.ChangeQuantity(-1)); assertEquals("never zero", step, c.state.value.change!!.quantity)
+        c.onAction(SessionAction.ChangeQuantity(2))
+        g.confirmFailure = AuthFailure.Network(); c.onAction(SessionAction.SubmitChange)
+        val body = g.proposals.single()
+        assertEquals("REPLACE", body.getString("kind")); assertEquals("a", body.getString("item_id")); assertEquals("new", body.getJSONObject("offer_ref").getString("id"))
+        assertEquals("0.3", body.getString("quantity")); assertEquals(1, body.getInt("expected_version"))
+        assertNotNull(c.state.value.error); assertNotNull(c.state.value.change)
+        c.onAction(SessionAction.SubmitChange)
+        assertEquals("a lost answer resends the same confirmation, not a second item", g.confirms[0], g.confirms[1]); assertEquals(1, g.proposals.size)
+        assertFalse(JSONObject(g.confirms.last().second.body).getBoolean("accept_route_change"))
+        assertNull(c.state.value.change); assertEquals(2, c.state.value.session!!.version); assertNull(c.state.value.error)
+    }
+    @Test fun addingAProductAlreadyWaitingRaisesItsTotalInsteadOfASecondLine() = runTest {
+        val product = catalogOffer("new").product!!
+        val waiting = item("a").copy(productId = product.id, quantity = Quantity.parse("0.2"))
+        val g = Gateway(session().copy(items = listOf(item("bought", "PURCHASED").copy(productId = product.id), waiting, item("b")))); val c = controller(g); c.start(finalized())
+        c.onAction(SessionAction.StartChange()); c.picker.onAction(CatalogAction.Add(catalogOffer("new")))
+        assertEquals("a", c.state.value.change!!.merges?.id); assertEquals("0.3", c.state.value.change!!.quantity.value)
+        c.onAction(SessionAction.CancelChange); assertNull("another product starts clean", c.state.value.change!!.old)
+        c.picker.onAction(CatalogAction.Add(catalogOffer("new"))); c.onAction(SessionAction.SubmitChange)
+        val body = g.proposals.single(); assertEquals("REPLACE", body.getString("kind")); assertEquals("a", body.getString("item_id")); assertEquals("0.3", body.getString("quantity"))
+        // Replacing another item keeps its own meaning; a bought item is never touched.
+        c.onAction(SessionAction.StartChange("b")); c.picker.onAction(CatalogAction.Add(catalogOffer("new"))); assertEquals("b", c.state.value.change!!.old?.id)
+        // The replaced line stays in the history but is not something the User failed to buy.
+        fun counts(vararg status: String) = historyCounts(ShoppingHistory("h", "p", status.map { item(it, it) }, Money("VND", BigDecimal.ONE), true, "2026-11-15T03:00:00Z"))
+        assertEquals("1/1 món đã mua", counts("PURCHASED", "REPLACED")); assertEquals("1/2 món đã mua · 1 món không mua", counts("PURCHASED", "REPLACED", "REMOVED_BY_USER"))
+    }
+    @Test fun aPlaceOutsideTheRouteNeedsAReviewedRouteBeforeAnythingChanges() = runTest {
+        val g = Gateway(session()); val c = controller(g); c.start(finalized()); g.routeRequired = true
+        c.onAction(SessionAction.StartChange()); c.picker.onAction(CatalogAction.Add(catalogOffer("new"))); c.onAction(SessionAction.SubmitChange)
+        assertEquals("ADD", g.proposals.single().getString("kind")); assertTrue(c.state.value.change!!.locating); assertTrue(g.confirms.isEmpty())
+        c.onAction(SessionAction.Located(null)); assertNotNull(c.state.value.error); assertTrue(g.routes.isEmpty())
+        c.onAction(SessionAction.SubmitChange); assertEquals("the same proposal is located again", 1, g.proposals.size)
+        c.onAction(SessionAction.Located(GeoPoint(10.0, 106.0)))
+        assertEquals("p1", g.routes.single().getString("item_change_proposal_id")); assertEquals("Không tìm thấy chi nhánh", c.state.value.error)
+        c.onAction(SessionAction.AcceptRoute); assertTrue("a failed route cannot be accepted", g.confirms.isEmpty())
+        g.routeProposal = RouteProposal("rp2", ShoppingRoute("rp2", "READY", emptyList(), emptyList(), 0.0, 0.0, emptyList(), emptyList(), emptyList()), 1200.0, 300.0, null)
+        c.onAction(SessionAction.SubmitChange); c.onAction(SessionAction.Located(GeoPoint(10.0, 106.0)))
+        assertNotNull(c.state.value.change!!.route!!.route); assertTrue("still nothing changed", g.confirms.isEmpty())
+        c.onAction(SessionAction.CancelChange); assertNull("back to the picker", c.state.value.change!!.offer)
+        c.picker.onAction(CatalogAction.Add(catalogOffer("new"))); c.onAction(SessionAction.SubmitChange); c.onAction(SessionAction.Located(GeoPoint(10.0, 106.0)))
+        g.confirmFailure = AuthFailure.Http(409, "PROPOSAL_EXPIRED", emptyMap(), null); c.onAction(SessionAction.AcceptRoute)
+        assertNull("an expired proposal must be made again", c.state.value.change!!.proposal); assertNotNull(c.state.value.error)
+        c.onAction(SessionAction.SubmitChange); c.onAction(SessionAction.Located(GeoPoint(10.0, 106.0))); c.onAction(SessionAction.AcceptRoute)
+        val body = JSONObject(g.confirms.last().second.body)
+        assertTrue(body.getBoolean("accept_route_change")); assertEquals("rp2", body.getString("route_proposal_id")); assertNull(c.state.value.change)
+        g.confirmFailure = AuthFailure.Http(409, "VERSION_CONFLICT", emptyMap(), null); g.routeRequired = false
+        c.onAction(SessionAction.StartChange()); c.picker.onAction(CatalogAction.Add(catalogOffer("new"))); c.onAction(SessionAction.SubmitChange)
+        assertNull("the reloaded checklist is shown instead", c.state.value.change); assertNotNull(c.state.value.error)
+        assertEquals("Xa hơn 1,2 km · lâu hơn 5 phút", routeDelta(1200.0, 300.0)); assertEquals("Gần như không đổi so với tuyến cũ", routeDelta(10.0, null))
     }
     @Test fun versionConflictReloadsTheSessionAndKeepsTheChecklist() = runTest {
         val g = Gateway(session()); val c = controller(g); c.start(finalized())
@@ -132,6 +203,25 @@ class SessionControllerTest {
         "active_route":null,"active_budget":{"currency":"VND","budget":"500000","selected_total":"30000","remaining_budget":"470000","is_complete":false,
         "missing_price_item_ids":["i2"],"over_budget_amount":"0","warnings":[]},"purchased_total":"30000","purchased_total_complete":true,
         "missing_purchased_price_item_ids":[],"history_id":null,"warnings":[]}}"""
+    @Test fun apiSendsChangeRequestsAndDecodesProposalsAndComparisons() = runTest {
+        val server = MockWebServer(); server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+        try {
+            val api = AuthApi(server.url("/api/v1/").newBuilder().host("127.0.0.1").build().toString(), allowLocalHttp = true)
+            server.enqueue(MockResponse().setResponseCode(201).setBody("""{"data":{"id":"p1","input_version":2,"route_recalculation_required":true,"warnings":[]}}"""))
+            assertTrue(api.proposeItem("access", "s1", PlanMutation("k", "{}")).routeRequired); assertEquals("/api/v1/shopping-sessions/s1/item-change-proposals", server.takeRequest().path)
+            server.enqueue(MockResponse().setResponseCode(202).setBody("""{"data":{"id":"rp","status":"FAILED","proposed_route":null,"distance_delta_meters":null,"duration_delta_seconds":null,
+                "error":{"code":"NO_STORE_FOUND","message":"Không thấy chi nhánh"},"warnings":[]}}"""))
+            assertEquals("Không thấy chi nhánh", api.proposeRoute("access", "s1", PlanMutation("k", "{}")).error); assertEquals("/api/v1/shopping-sessions/s1/route-update-proposals", server.takeRequest().path)
+            server.enqueue(MockResponse().setBody(sessionJson()))
+            assertEquals(2, api.confirmItem("access", "s1", "p1", PlanMutation("p1", "{}")).version)
+            server.takeRequest().let { assertEquals("/api/v1/shopping-sessions/s1/item-change-proposals/p1/confirm", it.path); assertEquals("p1", it.getHeader("Idempotency-Key")) }
+            server.enqueue(MockResponse().setBody("""{"data":{"groups":[{"product":{"id":"prod","name":"Rau 300g"},"offers":[${offer.replace("\"unit_price\":null", "\"unit_price\":\"50000\"")}],
+                "match_type":"EQUIVALENT","match_confidence":null,"requires_confirmation":true,"unit_price_unit":"kg","cheapest_offer_id":"o1"}],"next_cursor":null,"warnings":[]}}"""))
+            val group = api.comparisons("access", "p1", CatalogFilter(query = "rau", category = "c"), null).groups.single()
+            assertTrue(group.equivalent); assertEquals("o1", group.cheapestId); assertEquals(BigDecimal("50000"), group.offers.single().unitPrice!!.amount)
+            server.takeRequest().requestUrl!!.let { assertEquals("/api/v1/plans/p1/product-comparisons", it.encodedPath); assertEquals("rau", it.queryParameter("q")); assertEquals("c", it.queryParameter("category_id")) }
+        } finally { server.shutdown() }
+    }
     private fun historyJson() = """{"id":"h1","session_id":"s1","plan_id":"p1","plan_revision":1,"initial_items":[],"final_items":[${itemJson("i1", "PURCHASED", true)},${itemJson("i2", "SKIPPED_AT_COMPLETION", false)}],
         "final_purchased_total":"30000","is_complete":true,"missing_purchased_price_item_ids":[],"currency":"VND","completed_at":"2026-11-15T03:00:00.123Z","warnings":[]}"""
 

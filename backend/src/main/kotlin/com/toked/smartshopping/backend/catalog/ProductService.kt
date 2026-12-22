@@ -31,6 +31,27 @@ class ProductService(private val db: Database, private val auth: AuthService, pr
             ProductDetail(product, result.items, result.warnings)
         }
     }
+    /** API-COMPARE-01: products sold under the same name words by at least two of the Plan's chains. Read-only; nothing is matched for the User. */
+    suspend fun comparisons(access: String, planId: String, q: String?, category: String?, limit: Int, cursor: String?): ProductComparison = withContext(Dispatchers.IO) {
+        pageLimit(limit); searchQuery(q)
+        db.transaction { c ->
+            val owner = auth.authenticatedOwner(c, access)
+            val plan = ShoppingRead(c, owner).plan(parseId(planId)).plan
+            category?.let { if (it !in plan.category_ids) invalid("category_id", "OUTSIDE_PLAN") }
+            val token = ShoppingCursor(listOf(owner.toString(), "comparisons", plan.id, q, category), cursor)
+            val args = catalogArgs(c, plan, plan.selections.mapNotNull { it.retailer_id }.distinct(), plan.category_ids, q)
+            // Provider categories belong to one chain, so the filter keeps a group when any of its products is in the category.
+            val wanted = c.createArrayOf("text", (category?.let(::listOf) ?: plan.category_ids).toTypedArray())
+            val keys = query(c, """SELECT p.match_key $CATALOG_FROM AND p.match_key IS NOT NULL AND (?::text IS NULL OR p.match_key>?)
+                GROUP BY p.match_key HAVING count(DISTINCT e.retailer_id)>1 AND bool_or(e.category_ids && ?::text[]) ORDER BY p.match_key LIMIT ?""", *args, token.after, token.after, wanted, limit + 1).use { s ->
+                s.executeQuery().use { r -> buildList { while (r.next()) add(r.getString(1)) } } }
+            val page = keys.take(limit)
+            val offers = query(c, "SELECT p.match_key,o.payload,e.fetched_at,s.error_code,b.name AS brand_name $CATALOG_FROM AND p.match_key=ANY(?::text[]) ORDER BY o.id",
+                *args, c.createArrayOf("text", page.toTypedArray())).use { s -> s.executeQuery().use { r -> buildList { while (r.next()) add(r.getString("match_key") to offer(r, plan)) } } }
+                .groupBy({ it.first }, { it.second })
+            ProductComparison(page.map { comparisonGroup(offers.getValue(it)) }, if (keys.size > limit) token.next(page.last()) else null)
+        }
+    }
 
     suspend fun requestRefresh(access: String, planId: String, key: String?, body: JsonObject): MutationResult = withContext(Dispatchers.IO) {
         if (body.keys != setOf("expected_version")) throw ApiFailure(400, "MALFORMED_REQUEST")
@@ -141,14 +162,7 @@ class ProductService(private val db: Database, private val auth: AuthService, pr
         val cursor = ShoppingCursor(scope, filter.cursor)
         val offset = cursor.after?.toIntOrNull() ?: if (cursor.after == null) 0 else throw ApiFailure(400, "INVALID_CURSOR")
         if (offset !in 0..1_000_000) throw ApiFailure(400, "INVALID_CURSOR")
-        val args = arrayOf(c.createArrayOf("text", retailers.toTypedArray()), c.createArrayOf("text", categories.toTypedArray()),
-            plan.currency, filter.query, filter.query, filter.brand, filter.brand, productId, productId)
-        val from = """FROM catalog_entries e JOIN shopping_offers o ON o.kind='CATALOG' AND o.id=e.offer_id
-            JOIN shopping_products p ON p.id=o.product_id LEFT JOIN shopping_brands b ON b.id=p.brand_id
-            JOIN catalog_sources s ON s.retailer_id=e.retailer_id
-            WHERE e.active AND e.retailer_id=ANY(?::text[]) AND e.category_ids && ?::text[] AND o.currency=?
-            AND (?::text IS NULL OR position(lower(?) in lower(concat(p.payload->>'name',' ',b.name)))>0)
-            AND (?::text IS NULL OR p.brand_id=?) AND (?::text IS NULL OR p.id=?)"""
+        val args = catalogArgs(c, plan, retailers, categories, filter.query, filter.brand, productId)
         val results = mutableListOf<RetailerCatalogResult>()
         val warnings = mutableListOf<ShoppingWarning>()
         for (retailer in retailers) {
@@ -157,7 +171,7 @@ class ProductService(private val db: Database, private val auth: AuthService, pr
                     r.getTimestamp("retry_until")?.toInstant()?.let { Duration.between(clock.instant(), it).seconds.coerceAtLeast(0).toInt() })
             } }
             val countArgs = args.copyOf(); countArgs[0] = c.createArrayOf("text", arrayOf(retailer))
-            val count = query(c, "SELECT count(*) $from", *countArgs).use { s -> s.executeQuery().use { it.next(); it.getInt(1) } }
+            val count = query(c, "SELECT count(*) $CATALOG_FROM", *countArgs).use { s -> s.executeQuery().use { it.next(); it.getInt(1) } }
             val old = source?.fetched?.isBefore(clock.instant().minusSeconds(900)) == true
             val error = source?.error ?: if (source == null) "CATALOG_NOT_SYNCED" else null
             val status = when {
@@ -170,18 +184,12 @@ class ProductService(private val db: Database, private val auth: AuthService, pr
             if (error != null) warnings += ShoppingWarning(error, "Chưa cập nhật được dữ liệu của một nơi mua. Dữ liệu đã lưu được giữ lại.", listOf(retailer))
             if (old) warnings += ShoppingWarning("CACHE_STALE", "Đang dùng dữ liệu đã lưu; hãy kiểm tra độ mới của giá.", listOf(retailer))
         }
-        val priceOrder="CASE WHEN left(o.payload->>'version',10)='cf_price2_' THEN (o.payload->>'price')::numeric ELSE NULL END"
+        // An expired price sorts with the unknown ones, so it never leads the "cheapest first" list.
+        val priceOrder="CASE WHEN left(o.payload->>'version',10)='cf_price2_' AND (o.payload->>'observed_at')::timestamptz>'${clock.instant().minus(PRICE_LIFETIME)}' THEN (o.payload->>'price')::numeric ELSE NULL END"
         val order = when (filter.sort) { "PRICE_ASC" -> "$priceOrder ASC NULLS LAST,"; "PRICE_DESC" -> "$priceOrder DESC NULLS LAST,"; else -> "" }
-        val offers = query(c, "SELECT o.payload,e.fetched_at,s.error_code,b.name AS brand_name $from ORDER BY ${order}o.id LIMIT ? OFFSET ?", *args, filter.limit + 1, offset).use { s -> s.executeQuery().use { r -> buildList {
+        val offers = query(c, "SELECT o.payload,e.fetched_at,s.error_code,b.name AS brand_name $CATALOG_FROM ORDER BY ${order}o.id LIMIT ? OFFSET ?", *args, filter.limit + 1, offset).use { s -> s.executeQuery().use { r -> buildList {
             while (r.next()) {
-                var offer = shoppingJson.decodeFromString<Offer>(r.getString("payload"))
-                if(!offer.version.startsWith("cf_price2_")) offer=offer.copy(price=null,warnings=offer.warnings+ShoppingWarning("STORE_PRICE_SCOPE_UNVERIFIED","Cache cũ chưa được xác minh phạm vi giá; hãy cập nhật sản phẩm."))
-                offer=offer.copy(product=offer.product?.let {it.copy(brand_name=it.brand_name ?: r.getString("brand_name"))})
-                if (r.instant("fetched_at").isBefore(clock.instant().minusSeconds(900)) || r.getString("error_code") != null)
-                    offer = offer.copy(freshness = if (offer.freshness == Freshness.UNKNOWN) Freshness.UNKNOWN else Freshness.STALE)
-                if (filter.store != null || plan.selections.any { it.store_id != null && it.retailer_id == offer.retailer_id })
-                    offer = offer.copy(warnings = offer.warnings + ShoppingWarning("RETAILER_PRICE_NOT_STORE_CONFIRMED", "Giá theo chuỗi, chưa xác nhận riêng cho chi nhánh."))
-                add(offer)
+                add(offer(r, plan, filter.store != null))
             }
         } } }
         if (plan.selections.any { it.retailer_id == null }) warnings += ShoppingWarning("PRIVATE_CATALOG_UNAVAILABLE", "Chưa có dữ liệu catalog cho cửa hàng riêng trong kế hoạch.")
@@ -194,6 +202,27 @@ class ProductService(private val db: Database, private val auth: AuthService, pr
             else -> CatalogStatus.READY
         }
         return CatalogPage(offers.take(filter.limit), if (offers.size > filter.limit) cursor.next((offset + filter.limit).toString()) else null, status, results, warnings)
+    }
+    private fun catalogArgs(c: Connection, plan: Plan, retailers: List<String>, categories: List<String>, q: String?, brand: String? = null, productId: String? = null): Array<Any?> =
+        arrayOf(c.createArrayOf("text", retailers.toTypedArray()), c.createArrayOf("text", categories.toTypedArray()), plan.currency, q, q, brand, brand, productId, productId)
+    private fun offer(r: java.sql.ResultSet, plan: Plan, storeFilter: Boolean = false): Offer {
+        var offer = shoppingJson.decodeFromString<Offer>(r.getString("payload"))
+        if(!offer.version.startsWith("cf_price2_")) offer=offer.copy(price=null,warnings=offer.warnings+ShoppingWarning("STORE_PRICE_SCOPE_UNVERIFIED","Cache cũ chưa được xác minh phạm vi giá; hãy cập nhật sản phẩm."))
+        offer=offer.copy(product=offer.product?.let {it.copy(brand_name=it.brand_name ?: r.getString("brand_name"))})
+        if (r.instant("fetched_at").isBefore(clock.instant().minusSeconds(900)) || r.getString("error_code") != null)
+            offer = offer.copy(freshness = if (offer.freshness == Freshness.UNKNOWN) Freshness.UNKNOWN else Freshness.STALE)
+        if (storeFilter || plan.selections.any { it.store_id != null && it.retailer_id == offer.retailer_id })
+            offer = offer.copy(warnings = offer.warnings + ShoppingWarning("RETAILER_PRICE_NOT_STORE_CONFIRMED", "Giá theo chuỗi, chưa xác nhận riêng cho chi nhánh."))
+        return offer.expireAt(clock.instant())
+    }
+    private companion object {
+        /** Active catalog rows in the Plan's context; parameters come from catalogArgs. */
+        const val CATALOG_FROM = """FROM catalog_entries e JOIN shopping_offers o ON o.kind='CATALOG' AND o.id=e.offer_id
+            JOIN shopping_products p ON p.id=o.product_id LEFT JOIN shopping_brands b ON b.id=p.brand_id
+            JOIN catalog_sources s ON s.retailer_id=e.retailer_id
+            WHERE e.active AND e.retailer_id=ANY(?::text[]) AND e.category_ids && ?::text[] AND o.currency=?
+            AND (?::text IS NULL OR position(lower(?) in lower(concat(p.payload->>'name',' ',b.name)))>0)
+            AND (?::text IS NULL OR p.brand_id=?) AND (?::text IS NULL OR p.id=?)"""
     }
     private data class SourceStatus(val status: String, val error: String?, val fetched: java.time.Instant?, val retry: Int?)
     private fun lockOwner(c: Connection,owner: UUID) {

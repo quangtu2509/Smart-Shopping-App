@@ -345,6 +345,60 @@ class CatalogServiceTest {
         // The reused Draft is still deletable (API-PLAN-05) even though a Run points at it.
         assertEquals(204,plans.delete(token,run.resource_id,"delete-draft",filled.plan.version.toString()).status)
     }
+    /** COMPARE-01 + PRICE-01: strict name words, price per kg across sizes, expired prices shown last and never cheapest. */
+    @Test fun comparisonGroupsOnlyIdenticalNameWordsAndIgnoresExpiredPrices(): Unit = runBlocking {
+        val two = "https://two.example.test"
+        fun named(id: String, name: String, website: String, price: String, daysOld: Long = 0) = item(id, website, price).copy(name = name, observedAt = BigDecimal(now.minusSeconds(daysOld*86400).epochSecond))
+        provider.values = listOf(named("r1","Đọt Rau Lang Vinamit 300g","https://one.example.test","30000"), named("r2","ĐỌT RAU LANG VINAMIT 500G",two,"40000"),
+            named("r3","Đọt rau lang Organic 300g",two,"10000"), named("e1","Gạo ST25 5kg","https://one.example.test","100000",7), named("e2","Gạo ST25 5 KG",two,"150000",6),
+            named("solo","Chỉ một nơi 1kg","https://one.example.test","9000"))
+        CatalogImporter(db,provider,clock).sync()
+        val plans = auth.shoppingPlans()
+        val id = Json.decodeFromJsonElement<PlanView>(plans.create(token,"two",obj("""{"budget":"500000","currency":"VND","selections":[{"retailer_id":"$retailer"},{"retailer_id":"$otherRetailer"}],"category_ids":["$category","$otherCategory"]}""")).data).plan.id
+        val all = products.comparisons(token,id,null,null,20,null)
+        assertEquals(listOf("Đọt Rau Lang Vinamit 300g","ĐỌT RAU LANG VINAMIT 500G"),all.groups[0].offers.map { it.product!!.name }.sortedByDescending { it.contains("300") })
+        val greens = all.groups[0]; assertEquals("EQUIVALENT",greens.match_type); assertTrue(greens.requires_confirmation); assertEquals("kg",greens.unit_price_unit)
+        assertEquals(listOf("80000","100000"),greens.offers.map { it.unit_price },"the larger pack is cheaper per kg although its price is higher")
+        assertEquals(greens.offers.first().ref.id,greens.cheapest_offer_id)
+        val rice = all.groups[1]; assertEquals(2,all.groups.size)
+        assertEquals(listOf(Freshness.STALE,Freshness.EXPIRED),rice.offers.map { it.freshness }); assertEquals("100000",rice.offers.last().price,"an expired price is still shown")
+        assertNull(rice.offers.last().unit_price); assertNull(rice.cheapest_offer_id,"one usable price is nothing to compare with")
+        assertEquals("rice-expired-last",products.catalog(token,id,CatalogFilter(query="ST25",sort="PRICE_ASC")).items.last().let { if (it.freshness==Freshness.EXPIRED) "rice-expired-last" else it.toString() })
+
+        assertEquals(2,products.comparisons(token,id,null,category,20,null).groups.size); assertEquals(1,products.comparisons(token,id,"st25",null,20,null).groups.size)
+        val first = products.comparisons(token,id,null,null,1,null)
+        assertEquals(listOf(rice.product),products.comparisons(token,id,null,null,1,first.next_cursor).groups.map { it.product })
+        assertTrue(products.comparisons(token,planId,null,null,20,null).groups.isEmpty(),"one chain has nothing to compare")
+        assertEquals(422,assertFailsWith<ApiFailure> { products.comparisons(token,planId,null,otherCategory,20,null) }.status)
+        val stranger=auth.register("${UUID.randomUUID()}@example.com","Other test password!","Other test password!",null)
+        assertEquals(404,assertFailsWith<ApiFailure> { products.comparisons(stranger.tokens.access_token,id,null,null,20,null) }.status)
+        testApplication {
+            application { authModule(auth,catalog=provider) }
+            assertEquals(HttpStatusCode.OK,client.get("/api/v1/plans/$id/product-comparisons?q=st25") { bearerAuth(token) }.status)
+            assertEquals(HttpStatusCode.BadRequest,client.get("/api/v1/plans/$id/product-comparisons?owner=x") { bearerAuth(token) }.status)
+        }
+    }
+    /** TEMPLATE-02: the same name words at another chain are EQUIVALENT, wait for confirmation and are accepted only from the run. */
+    @Test fun templateReuseOffersEquivalentProductsForConfirmation(): Unit = runBlocking {
+        val two = "https://two.example.test"
+        provider.values = listOf(item("r1").copy(name="Đọt rau lang 300g"),item("r2",two,"40000").copy(name="ĐỌT RAU LANG 500G"),item("r3",two,"5000").copy(name="Rau khác 300g"))
+        CatalogImporter(db,provider,clock).sync(); products.refresh(products.ticket(refresh()))
+        val plans = auth.shoppingPlans()
+        val offer = products.catalog(token,planId,CatalogFilter()).items.single()
+        plans.addItem(token,planId,"add",obj("""{"expected_version":3,"quantity":"2","offer_ref":{"kind":"CATALOG","id":"${offer.ref.id}"},"expected_offer_version":"${offer.version}"}"""))
+        val template = Json.decodeFromJsonElement<Template>(plans.createTemplate(token,"tpl",obj("""{"name":"Mẫu","source_plan_id":"$planId"}""")).data)
+        val run = Json.decodeFromJsonElement<TemplateReuseRun>(plans.reuseTemplate(token,template.id,"reuse",obj(
+            """{"expected_template_version":1,"budget":"300000","currency":"VND","selections":[{"retailer_id":"$otherRetailer"}],"category_ids":["$otherCategory"]}""")).data)
+        products.refresh(CatalogTicket(run.resource_id,run.input_version))
+        val done = plans.templateRun(token,run.resource_id,run.id); val match = done.result!!.matches.single()
+        assertEquals(MatchType.EQUIVALENT,match.match_type); assertTrue(match.requires_confirmation)
+        val candidate = match.candidate_offers.single(); assertEquals("ĐỌT RAU LANG 500G",candidate.product!!.name); assertTrue(done.result!!.warnings.isEmpty())
+        fun accept(o: Offer) = plans.acceptTemplateMatches(token,run.resource_id,UUID.randomUUID().toString(),obj("""{"expected_version":${done.result!!.plan.version},"run_id":"${run.id}",
+            "matches":[{"template_item_id":"${match.template_item_id}","offer_ref":{"kind":"CATALOG","id":"${o.ref.id}"},"expected_offer_version":"${o.version}","quantity":"2"}]}"""))
+        val unrelated = products.catalog(token,run.resource_id,CatalogFilter(query="Rau khác")).items.single()
+        assertEquals("VALIDATION_ERROR",assertFailsWith<ApiFailure> { accept(unrelated) }.code)
+        assertEquals(candidate.product!!.id,Json.decodeFromJsonElement<PlanView>(accept(candidate).data).items.single().product_id)
+    }
     @Test fun templateReuseOverHttpStartsTheCatalogJob(): Unit = runBlocking {
         val plans = auth.shoppingPlans()
         assertEquals("EMPTY_LIST",assertFailsWith<ApiFailure> { plans.createTemplate(token,"tpl-empty",obj("""{"name":"Trống","source_plan_id":"$planId"}""")) }.code)

@@ -59,10 +59,21 @@ Mọi mutation cần `Idempotency-Key`. Migration V12 tạo `shopping_templates`
 | API | Route | Ghi chú |
 |---|---|---|
 | API-TEMPLATE-05 | `POST /templates/{template_id}/reuse` `{expected_template_version, budget, currency, selections, category_ids}` → 202 Run + Location | Draft + job catalog cùng transaction; job chạy sau commit. Mẫu đổi version: 409 VERSION_CONFLICT. |
-| API-TEMPLATE-06 | `GET /plans/{plan_id}/template-reuse-runs/{run_id}` | RUNNING/FAILED/SUCCEEDED theo catalog của Draft; `result.matches` EXACT (cùng product, ứng viên theo giá) hoặc MISSING; `items` là bản sao món của mẫu. |
-| API-TEMPLATE-07 | `POST /plans/{plan_id}/template-matches/accept` `{expected_version, run_id, matches:[{template_item_id, offer_ref, expected_offer_version, quantity}]}` → PlanView | Chỉ đúng product của nhu cầu; mỗi món qua addItem; priority lấy từ mẫu; nguyên tử. |
+| API-TEMPLATE-06 | `GET /plans/{plan_id}/template-reuse-runs/{run_id}` | RUNNING/FAILED/SUCCEEDED theo catalog của Draft; `result.matches` EXACT (cùng product, ứng viên theo giá), EQUIVALENT (tên giống hệt theo quy tắc so sánh giá, `requires_confirmation=true`) hoặc MISSING; `items` là bản sao món của mẫu. |
+| API-TEMPLATE-07 | `POST /plans/{plan_id}/template-matches/accept` `{expected_version, run_id, matches:[{template_item_id, offer_ref, expected_offer_version, quantity}]}` → PlanView | Chỉ đúng product của nhu cầu hoặc một ứng viên EQUIVALENT của Run, còn lại trả `NOT_A_MATCH`; mỗi món qua addItem; priority lấy từ mẫu; nguyên tử. |
 
-V13 tạo `shopping_template_runs`. EQUIVALENT chưa được tạo.
+V13 tạo `shopping_template_runs`.
+
+### Thêm/thay món khi đang mua (SESSION-03, ROUTE-02, 22/12/2026)
+
+| API | Route | Ghi chú |
+|---|---|---|
+| API-SESSION-04 | `POST /shopping-sessions/{session_id}/item-change-proposals` `{expected_version, kind: ADD hoặc REPLACE, item_id?, offer_ref, expected_offer_version, quantity, priority?}` → 201 | Chưa đổi gì trong Session. REPLACE cần món PENDING. Offer phải thuộc nơi mua của Plan. Không nhận `store_id`: nơi mua suy từ `offer_ref`. Mỗi Session tối đa một đề xuất, hết hạn sau 10 phút, đề xuất mới thay đề xuất cũ. |
+| API-SESSION-05/07 | `GET`, `DELETE /shopping-sessions/{session_id}/item-change-proposals/{proposal_id}` | Đọc hoặc hủy đề xuất; hủy giữ nguyên món, tuyến và version. |
+| API-ROUTE-04/05 | `POST /shopping-sessions/{session_id}/route-update-proposals` `{expected_version, item_change_proposal_id, start_location}` → 202; `GET .../{route_proposal_id}` | Cần khi `route_recalculation_required=true`. Tuyến mới chỉ qua nơi còn món PENDING, trạng thái trả về đã là READY hoặc FAILED. Chênh lệch so với phần còn lại của tuyến cũ, tính từ cùng vị trí. |
+| API-SESSION-06 | `POST .../item-change-proposals/{proposal_id}/confirm` `{expected_version, route_proposal_id?, accept_route_change}` → SessionView | Món mới PENDING, món cũ REPLACED, tổng tiền và tuyến đổi trong cùng transaction. Thiếu tuyến đã đồng ý: 409 ROUTE_CONFIRMATION_REQUIRED; quá hạn: 409 PROPOSAL_EXPIRED. |
+
+V16 tạo `shopping_item_proposals`; tuyến đề xuất nằm trong đó và chỉ thành dòng `shopping_routes` khi xác nhận.
 
 ## Tuyến mua sắm (ROUTE-01, 27/11/2026)
 

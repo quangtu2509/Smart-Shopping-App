@@ -67,15 +67,8 @@ private fun distance(meters: Double?) = meters?.let { if (it < 1000) "${Math.rou
 fun RouteContent(state: RouteUiState, onAction: (RouteAction) -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     BackHandler(enabled = !state.busy) { onAction(RouteAction.Close) }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
-        if (granted.values.any { it }) currentLocation(context) { onAction(RouteAction.Located(it)) } else onAction(RouteAction.Located(null))
-    }
     // Opening the screen (and "Vị trí hiện tại") asks for location once; denial falls back to picking a point on the map.
-    LaunchedEffect(state.locating) {
-        if (!state.locating) return@LaunchedEffect
-        if (hasLocation(context)) currentLocation(context) { onAction(RouteAction.Located(it)) }
-        else permission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-    }
+    LocationRequest(state.locating) { onAction(RouteAction.Located(it)) }
     val run = state.run
     val route = run?.route
     Surface(modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -278,6 +271,20 @@ internal fun openGoogleMaps(context: Context, route: ShoppingRoute) {
     }
 }
 
+/** Asks for the current position (and the permission when missing) each time `active` turns true; null when there is none. */
+@Composable
+internal fun LocationRequest(active: Boolean, onLocated: (GeoPoint?) -> Unit) {
+    val context = LocalContext.current
+    val located by rememberUpdatedState(onLocated)
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted.values.any { it }) currentLocation(context) { located(it) } else located(null)
+    }
+    LaunchedEffect(active) {
+        if (!active) return@LaunchedEffect
+        if (hasLocation(context)) currentLocation(context) { located(it) }
+        else permission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+    }
+}
 private fun hasLocation(context: Context) = listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
     .any { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
 

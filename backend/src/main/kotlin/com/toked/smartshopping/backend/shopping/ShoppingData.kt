@@ -17,7 +17,7 @@ internal val shoppingJson = Json { encodeDefaults = true; explicitNulls = true }
 class ShoppingData(private val db: Database, private val auth: AuthService, private val clock: Clock = Clock.systemUTC(),
     private val customQuantitySteps: Map<String, String> = emptyMap()) {
     fun <T> read(access: String, action: ShoppingRead.() -> T): T = db.transaction { c ->
-        ShoppingRead(c, auth.authenticatedOwner(c, access)).action()
+        ShoppingRead(c, auth.authenticatedOwner(c, access), clock).action()
     }
 
     fun mutate(access: String, request: MutationRequest, action: ShoppingWrite.() -> MutationResult): MutationResult = db.transaction { c ->
@@ -73,7 +73,7 @@ internal data class PlanRow(val id: UUID, val version: Int, val revision: Int, v
 internal data class ItemRecord(val item: ShoppingItem, val product: Product?, val store: StoreSnapshot?, val step: String)
 internal data class SelectedOffer(val offer: Offer, val product: Product?, val store: StoreSnapshot?, val customName: String?, val unit: String, val step: String, val category: String)
 
-open class ShoppingRead internal constructor(protected val c: Connection, protected val owner: UUID) {
+open class ShoppingRead internal constructor(protected val c: Connection, protected val owner: UUID, protected val clock: Clock = Clock.systemUTC()) {
     protected val money: MoneyRules by lazy {
         MoneyRules(query(c, "SELECT code,minor_units FROM shopping_currencies").use { s -> s.executeQuery().use { r -> buildMap {
             while (r.next()) put(r.getString(1), r.getInt(2))
@@ -199,7 +199,7 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
     }
     /**
      * API-TEMPLATE-06. Status follows the new Plan's catalog refresh; matching reads the refreshed cache in the Plan's context.
-     * Only the same product is EXACT; custom-name needs and products not offered here stay MISSING (never priced as 0).
+     * The same product is EXACT; otherwise products with the same name words are EQUIVALENT and wait for the User; the rest stay MISSING (never priced as 0).
      */
     fun templateRun(planId: UUID, runId: UUID): TemplateReuseRun {
         val (input, items, created) = query(c, "SELECT input_version,items,created_at FROM shopping_template_runs WHERE id=? AND plan_id=? AND owner_id=?", runId, planId, owner).use { s ->
@@ -215,8 +215,15 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
             else -> {
                 val retailers = plan.selections.mapNotNull { it.retailer_id }.distinct()
                 val matches = items.map { item ->
-                    val offers = item.product_id?.let { productId -> exactOffers(productId, retailers, plan.category_ids, plan.currency) }.orEmpty()
-                    if (offers.isEmpty()) TemplateMatch(item.id, MatchType.MISSING, emptyList(), false) else TemplateMatch(item.id, MatchType.EXACT, offers, false)
+                    val exact = item.product_id?.let { templateOffers("o.product_id=?", it, retailers, plan) }.orEmpty()
+                    // The saved quantity must also be sellable in the other product's step, or accepting it would fail.
+                    val similar = if (exact.isNotEmpty()) emptyList() else templateOffers("p.match_key=shopping_match_key(?)", item.name, retailers, plan)
+                        .filter { item.quantity.toBigDecimal().remainder(it.product!!.quantity_step.toBigDecimal()).signum() == 0 }
+                    when {
+                        exact.isNotEmpty() -> TemplateMatch(item.id, MatchType.EXACT, exact, false)
+                        similar.isNotEmpty() -> TemplateMatch(item.id, MatchType.EQUIVALENT, similar, true)
+                        else -> TemplateMatch(item.id, MatchType.MISSING, emptyList(), false)
+                    }
                 }
                 val missing = matches.filter { it.match_type == MatchType.MISSING }.map { it.template_item_id }
                 Triple("SUCCEEDED", TemplateReuseResult(plan, matches, listOfNotNull(ShoppingWarning("TEMPLATE_ITEMS_MISSING",
@@ -227,17 +234,17 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
             created_at = created.toString(), expires_at = created.plusSeconds(86400).toString(), items = items)
     }
     /** Same visibility rules as the catalog page: active entries in the Plan's retailers/categories, legacy price scope hidden. */
-    private fun exactOffers(productId: String, retailers: List<String>, categories: List<String>, currency: String): List<Offer> =
+    private fun templateOffers(match: String, value: String, retailers: List<String>, plan: Plan): List<Offer> =
         query(c, """SELECT o.payload,p.payload AS product FROM catalog_entries e JOIN shopping_offers o ON o.kind='CATALOG' AND o.id=e.offer_id
-            JOIN shopping_products p ON p.id=o.product_id WHERE e.active AND o.product_id=? AND e.retailer_id=ANY(?::text[]) AND e.category_ids && ?::text[]
-            AND o.currency=? ORDER BY o.id""", productId, c.createArrayOf("text", retailers.toTypedArray()), c.createArrayOf("text", categories.toTypedArray()), currency).use { s ->
+            JOIN shopping_products p ON p.id=o.product_id WHERE e.active AND $match AND e.retailer_id=ANY(?::text[]) AND e.category_ids && ?::text[]
+            AND o.currency=? ORDER BY o.id""", value, c.createArrayOf("text", retailers.toTypedArray()), c.createArrayOf("text", plan.category_ids.toTypedArray()), plan.currency).use { s ->
             s.executeQuery().use { r -> buildList {
                 while (r.next()) {
                     var offer = shoppingJson.decodeFromString<Offer>(r.getString(1)).copy(product = shoppingJson.decodeFromString<Product>(r.getString(2)))
                     if (!offer.version.startsWith("cf_price2_")) offer = offer.copy(price = null)
-                    if (offer.stock_status != StockStatus.OUT_OF_STOCK) add(offer)
+                    if (offer.stock_status != StockStatus.OUT_OF_STOCK) add(offer.expireAt(clock.instant()))
                 }
-            } }.sortedWith(compareBy(nullsLast()) { it.price?.toBigDecimal() })
+            } }.sortedWith(compareBy<Offer> { !it.comparable }.thenBy(nullsLast()) { it.price?.toBigDecimal() })
         }
     /**
      * API-ROUTE-01 input, read before any map I/O. Stops come from the finalized allocation (custom items have no place and stay
@@ -256,7 +263,7 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
         val retailers = all - skipped
         if (retailers.isEmpty()) throw ApiFailure(422, "NO_ROUTE_STOPS")
         return retailers.map { id ->
-            val name = query(c, "SELECT name FROM shopping_retailers WHERE id=?", id).use { s -> s.executeQuery().use { r -> if (r.next()) r.getString(1) else id } }
+            val name = retailerName(id)
             val branch = snapshot.allocations.firstNotNullOfOrNull { a -> snapshot.stores.find { it.id == a.store_id && it.retailer_id == id && it.location != null } }
             val fixed = manual[id]?.let { com.toked.smartshopping.backend.map.StopCandidate(id, null, it.name ?: name, it.address, it.location,
                     it.placeId?.let { place -> "GEOAPIFY:$place" } ?: "MANUAL") }
@@ -264,6 +271,12 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
             com.toked.smartshopping.backend.map.StopTarget(id, name, fixed)
         }
     }
+    private fun retailerName(id: String) = query(c, "SELECT name FROM shopping_retailers WHERE id=?", id).use { s -> s.executeQuery().use { r -> if (r.next()) r.getString(1) else id } }
+    protected fun routeError(code: String) = RunError(code, when (code) {
+        "NO_STORE_FOUND" -> "Không tìm thấy chi nhánh gần điểm xuất phát. Chạm lên bản đồ để đặt vị trí cửa hàng."
+        "ROUTE_UNAVAILABLE" -> "Không tìm được đường đi qua các cửa hàng. Danh sách mua vẫn dùng được."
+        else -> "Chưa kết nối được dịch vụ bản đồ. Thử lại sau; danh sách mua vẫn dùng được."
+    })
     /** API-ROUTE-02. Lifecycle is the artifact status; the stored view is re-labelled with it. */
     fun routeRun(planId: UUID, runId: UUID): RouteRun = query(c, """SELECT r.payload,r.error_code,r.missing_retailer_ids,r.created_at,a.status,a.input_version
         FROM shopping_routes r JOIN shopping_artifacts a ON a.id=r.id WHERE r.id=? AND r.plan_id=? AND r.owner_id=?""", runId, planId, owner).use { s ->
@@ -273,11 +286,7 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
             val view = r.getString("payload")?.let { shoppingJson.decodeFromString<RouteView>(it).copy(status = status) }
             val code = r.getString("error_code")
             val runStatus = when { status == "INVALIDATED" -> "INVALIDATED"; view == null -> "FAILED"; else -> "SUCCEEDED" }
-            val error = code?.let { RunError(it, when (it) {
-                "NO_STORE_FOUND" -> "Không tìm thấy chi nhánh gần điểm xuất phát. Chạm lên bản đồ để đặt vị trí cửa hàng."
-                "ROUTE_UNAVAILABLE" -> "Không tìm được đường đi qua các cửa hàng. Danh sách mua vẫn dùng được."
-                else -> "Chưa kết nối được dịch vụ bản đồ. Thử lại sau; danh sách mua vẫn dùng được."
-            }) }
+            val error = code?.let(::routeError)
             RouteRun(runId.toString(), resource_id = planId.toString(), status = runStatus, input_version = r.getInt("input_version"),
                 result = view.takeIf { runStatus == "SUCCEEDED" }, error = error,
                 missing_retailer_ids = shoppingJson.decodeFromString(r.getString("missing_retailer_ids")),
@@ -288,6 +297,42 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
         JOIN shopping_artifacts a ON a.id=r.id WHERE s.id=? AND s.owner_id=?""", sessionId, owner).use { s -> s.executeQuery().use { r ->
         if (r.next()) shoppingJson.decodeFromString<RouteView>(r.getString(1)).copy(status = r.getString(2)) else null
     } }
+    private fun proposalColumn(column: String, sessionId: UUID, id: UUID): String? =
+        query(c, "SELECT $column FROM shopping_item_proposals WHERE id=? AND session_id=?", id, sessionRow(sessionId).id).use { s -> s.executeQuery().use { r ->
+            if (r.next()) r.getString(1) else throw ApiFailure(404, "RESOURCE_NOT_FOUND")
+        } }
+    /** API-SESSION-05. An expired or outdated proposal can still be read, never confirmed. */
+    fun itemProposal(sessionId: UUID, id: UUID): ItemChangeProposal = shoppingJson.decodeFromString(proposalColumn("payload", sessionId, id)!!)
+    /** API-ROUTE-05. A Session has one proposal at most, so its route proposal is found through the Session. */
+    fun routeProposal(sessionId: UUID, id: UUID): RouteUpdateProposal =
+        query(c, "SELECT route_proposal FROM shopping_item_proposals WHERE session_id=? AND route_proposal->>'id'=?", sessionRow(sessionId).id, id.toString()).use { s ->
+            s.executeQuery().use { r -> if (r.next()) shoppingJson.decodeFromString(r.getString(1)) else throw ApiFailure(404, "RESOURCE_NOT_FOUND") }
+        }
+    internal fun openVersion(s: SessionRow, expected: Int): SessionRow {
+        if (s.status != "IN_PROGRESS") throw ApiFailure(409, "INVALID_STATE", details = buildJsonObject { put("history_id", historyId(s.id)) })
+        if (s.version != expected) throw ApiFailure(409, "VERSION_CONFLICT", details = buildJsonObject { put("current_version", s.version) })
+        return s
+    }
+    protected fun liveProposal(sessionId: UUID, id: UUID, version: Int): ItemChangeProposal = itemProposal(sessionId, id).also {
+        if (it.input_version != version || !clock.instant().isBefore(Instant.parse(it.expires_at))) throw ApiFailure(409, "PROPOSAL_EXPIRED")
+    }
+    internal data class ChangeTargets(val before: List<com.toked.smartshopping.backend.map.StopTarget>, val after: List<com.toked.smartshopping.backend.map.StopTarget>, val added: String)
+    /** API-ROUTE-04 input: the current stops that still have something to buy, without and with the proposed item (BR-54B). */
+    internal fun changeTargets(sessionId: UUID, expected: Int, proposalId: UUID): ChangeTargets {
+        val s = openVersion(sessionRow(sessionId), expected)
+        val proposal = liveProposal(sessionId, proposalId, s.version)
+        val added = proposal.retailer_id
+        val route = sessionRoute(sessionId)
+        if (!proposal.route_recalculation_required || added == null || route == null) throw ApiFailure(409, "INVALID_STATE")
+        val pending = sessionItems(sessionId).filter { it.status == ItemOutcome.PENDING }
+        fun stops(items: List<SessionItemSnapshot>) = items.map { it.retailer_id }.toSet().let { open -> route.stops.filter { it.retailer_id in open } }.map {
+            com.toked.smartshopping.backend.map.StopTarget(it.retailer_id, it.name, com.toked.smartshopping.backend.map.StopCandidate(it.retailer_id, it.store_id, it.name, it.address, it.location, it.source))
+        }
+        val branch = selections(s.planId).firstOrNull { it.retailer_id == added }?.store_id?.let(::store)
+        val target = com.toked.smartshopping.backend.map.StopTarget(added, retailerName(added), branch?.location?.let {
+            com.toked.smartshopping.backend.map.StopCandidate(added, branch.id, branch.name, branch.address, it, "PLAN_STORE") })
+        return ChangeTargets(stops(pending), stops(pending.filter { it.id != proposal.item_id }) + target, added)
+    }
     internal fun storedStores(bbox: String?, q: String?, retailers: String?, limit: Int, cursor: String?): StoredMapPage {
         pageLimit(limit); searchQuery(q)
         // Without bbox the list is not geographic: it also returns branches that have no coordinates yet.
@@ -381,7 +426,7 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
             WHERE o.kind=? AND o.id=? FOR SHARE OF o""", ref.kind.name, ref.id).use { s -> s.executeQuery().use { r ->
             if (!r.next()) throw ApiFailure(404, "RESOURCE_NOT_FOUND")
             val product = r.getString("product_payload")?.let { shoppingJson.decodeFromString<Product>(it) }
-            val offer = shoppingJson.decodeFromString<Offer>(r.getString("payload")).copy(product = product)
+            val offer = shoppingJson.decodeFromString<Offer>(r.getString("payload")).copy(product = product).expireAt(clock.instant())
             val store = offer.store_id?.let(::store)
             when (ref.kind) {
                 OfferKind.CATALOG -> {

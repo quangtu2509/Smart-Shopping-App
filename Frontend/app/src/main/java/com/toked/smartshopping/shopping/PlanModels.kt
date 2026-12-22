@@ -17,6 +17,11 @@ data class PlanStore(val id: String, val retailerId: String?, val name: String, 
 data class PlanStorePage(val items: List<PlanStore>, val nextCursor: String?, val warnings: List<String>, val attribution: List<String>)
 data class PlanMutation(val key: String, val body: String, val planId: String? = null)
 
+private val MARKS = Regex("\\p{Mn}+")
+private fun plain(text: String) = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKD).replace(MARKS, "").lowercase().replace('đ', 'd')
+/** Search boxes accept typing without accents: "sua" finds "Sữa". */
+internal fun String.matchesSearch(query: String) = query.isBlank() || plain(this).contains(plain(query.trim()))
+
 interface PlanGateway : CatalogGateway {
     suspend fun planMaxStores(): Int
     suspend fun planReferences(kind: String, cursor: String?): PlanReferencePage
@@ -36,6 +41,10 @@ interface PlanGateway : CatalogGateway {
     suspend fun session(id: String): ShoppingSession = throw AuthFailure.Unconfigured()
     suspend fun sessionOutcome(sessionId: String, itemId: String, mutation: PlanMutation): ShoppingSession = throw AuthFailure.Unconfigured()
     suspend fun completeSession(sessionId: String, mutation: PlanMutation): ShoppingHistory = throw AuthFailure.Unconfigured()
+    /** SESSION-03 / ROUTE-02: propose, review the new route when the place is not on it, then confirm both together. */
+    suspend fun proposeItem(sessionId: String, mutation: PlanMutation): ItemProposal = throw AuthFailure.Unconfigured()
+    suspend fun proposeRoute(sessionId: String, mutation: PlanMutation): RouteProposal = throw AuthFailure.Unconfigured()
+    suspend fun confirmItem(sessionId: String, proposalId: String, mutation: PlanMutation): ShoppingSession = throw AuthFailure.Unconfigured()
     suspend fun histories(cursor: String?): HistoryPage = throw AuthFailure.Unconfigured()
     suspend fun saveTemplate(mutation: PlanMutation): ShoppingTemplate = throw AuthFailure.Unconfigured()
     suspend fun templates(cursor: String?): TemplatePage = throw AuthFailure.Unconfigured()
@@ -98,6 +107,9 @@ internal object PlanDecoders {
     fun histories(raw: String): HistoryPage = decode { data(raw).let { HistoryPage(items(it, ShoppingContracts::history), cursor(it)) } }
     fun template(raw: String): ShoppingTemplate = decode { ShoppingContracts.template(data(raw)) }
     fun reuseRun(raw: String): ReuseRun = decode { ShoppingContracts.reuseRun(data(raw)) }
+    fun itemProposal(raw: String): ItemProposal = decode { ShoppingContracts.itemProposal(data(raw)) }
+    fun routeProposal(raw: String): RouteProposal = decode { ShoppingContracts.routeProposal(data(raw)) }
+    fun comparisons(raw: String): ComparisonPage = decode { ShoppingContracts.comparisons(data(raw)) }
     fun routeRun(raw: String): RouteRun = decode { ShoppingContracts.routeRun(data(raw)) }
     fun routeCandidates(raw: String): RouteCandidates = decode { ShoppingContracts.routeCandidates(data(raw)) }
     fun templates(raw: String): TemplatePage = decode { data(raw).let { TemplatePage(items(it, ShoppingContracts::template), cursor(it)) } }

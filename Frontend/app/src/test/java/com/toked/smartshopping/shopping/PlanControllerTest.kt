@@ -23,16 +23,18 @@ class PlanControllerTest {
         var saveFailure: Exception? = null
         var readFailure: Exception? = null
         var saveGate: CompletableDeferred<Unit>? = null
-        var referenceGate: CompletableDeferred<Unit>? = null
+        var referenceGate: CompletableDeferred<Unit>? = null; var categoryGate: CompletableDeferred<Unit>? = null
         var saved = samplePlan()
         var pages = listOf(saved.plan)
         val requests = mutableListOf<PlanMutation>()
         val queries = mutableListOf<Triple<String?, String, String?>>()
         var storeCursor: String? = null
         override suspend fun planMaxStores(): Int { refsFailure?.let { throw it }; referenceGate?.await(); return max }
-        override suspend fun planReferences(kind: String, cursor: String?) = PlanReferencePage(
-            if (kind == "retailers") (1..4).map { PlanReference("r$it", "Chain $it", "ACTIVE") }
-            else listOf(PlanReference("c1", "Food", "ACTIVE"), PlanReference("c2", "Home", "ACTIVE"), PlanReference("old", "Old", "INACTIVE")), null)
+        override suspend fun planReferences(kind: String, cursor: String?): PlanReferencePage {
+            if (kind == "categories") categoryGate?.await()
+            return PlanReferencePage(if (kind == "retailers") (1..4).map { PlanReference("r$it", "Chain $it", "ACTIVE") }
+                else listOf(PlanReference("c1", "Food", "ACTIVE"), PlanReference("c2", "Home", "ACTIVE"), PlanReference("old", "Old", "INACTIVE")), null)
+        }
         override suspend fun planStores(retailerId: String?, query: String, cursor: String?): PlanStorePage {
             queries += Triple(retailerId, query, cursor)
             val page = if (cursor == null) listOf(PlanStore("s1", "r1", "Branch 1", "Test area", false)) else listOf(PlanStore("s2", "r1", "Branch 2", null, false))
@@ -188,6 +190,18 @@ class PlanControllerTest {
         g.referenceGate!!.complete(Unit)
         c.onAction(PlanAction.Retailer("r1")); c.onAction(PlanAction.Continue)
         assertEquals(PlanStep.CATEGORIES, c.state.value.step)
+    }
+    @Test fun storeNamesShowBeforeCategoriesFinishAndSurviveLeavingAPlan() = runTest {
+        val g = Gateway().apply { categoryGate = CompletableDeferred() }; val c = controller(g)
+        c.onAction(PlanAction.Open("plan-one"))
+        assertTrue(c.state.value.referencesLoading); assertEquals("Chain 1", c.state.value.retailers.first().name)
+        g.categoryGate!!.complete(Unit); assertFalse(c.state.value.referencesLoading); assertEquals("Food", c.state.value.categories.first().name)
+        c.onAction(PlanAction.Back); assertEquals(PlanStep.CLOSED, c.state.value.step); assertEquals("Chain 1", c.state.value.retailers.first().name)
+        c.clear(); assertTrue("nothing survives a sign-out", c.state.value.retailers.isEmpty())
+    }
+    @Test fun searchIgnoresAccentsAndCase() {
+        assertTrue("Sữa Tươi".matchesSearch(" sua ")); assertTrue("Đồ uống".matchesSearch("do u")); assertTrue("Mì ăn liền".matchesSearch("MÌ")); assertTrue("Bia".matchesSearch(""))
+        assertFalse("Bia".matchesSearch("sua"))
     }
     @Test fun branchesPreloadEveryPageWithReferencesAndGroupByRetailer() = runTest {
         val g = Gateway().apply { storeCursor = "page-2" }; val c = controller(g); c.onAction(PlanAction.New)

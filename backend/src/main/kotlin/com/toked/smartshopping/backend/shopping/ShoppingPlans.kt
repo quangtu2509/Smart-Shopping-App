@@ -120,6 +120,61 @@ class ShoppingPlans(db: Database, auth: AuthService) {
             listOf(ItemOutcome.PENDING, ItemOutcome.PURCHASED, ItemOutcome.REMOVED_BY_USER).firstOrNull { it.name == value } ?: invalid("status", "INVALID_ENUM") }
         MutationResult(200, shoppingJson.encodeToJsonElement(itemOutcome(parseId(id), parseId(itemId), version(body), status)))
     }
+    /** API-SESSION-04. */
+    fun createItemProposal(access: String, id: String, key: String?, body: JsonObject): MutationResult = data.mutate(access,
+        MutationRequest("POST", "/shopping-sessions/$id/item-change-proposals", key.orEmpty(), body)) {
+        allowed(body, setOf("expected_version", "kind", "offer_ref", "expected_offer_version", "quantity"), setOf("item_id", "priority"))
+        val kind = string(body["kind"], "kind").let { k -> ChangeKind.entries.firstOrNull { it.name == k } ?: invalid("kind", "INVALID_ENUM") }
+        val ref = try { shoppingJson.decodeFromJsonElement<OfferRef>(body.getValue("offer_ref")) } catch (_: IllegalArgumentException) { invalid("offer_ref", "INVALID_OFFER_REF") }
+        val priority = body["priority"]?.takeUnless { it == JsonNull }?.let { string(it, "priority") }?.let { p -> Priority.entries.firstOrNull { it.name == p } ?: invalid("priority", "INVALID_ENUM") }
+        val result = createItemProposal(parseId(id), version(body), kind, body["item_id"]?.takeUnless { it == JsonNull }?.let { parseId(string(it, "item_id")) },
+            ItemInput(string(body["quantity"], "quantity"), ref, string(body["expected_offer_version"], "expected_offer_version")), priority)
+        MutationResult(201, shoppingJson.encodeToJsonElement(result), "/api/v1/shopping-sessions/$id/item-change-proposals/${result.id}")
+    }
+    /** API-SESSION-05. */
+    fun itemProposal(access: String, id: String, proposalId: String): ItemChangeProposal = data.read(access) { itemProposal(parseId(id), parseId(proposalId)) }
+    /** API-SESSION-06. */
+    fun confirmItemProposal(access: String, id: String, proposalId: String, key: String?, body: JsonObject): MutationResult = data.mutate(access,
+        MutationRequest("POST", "/shopping-sessions/$id/item-change-proposals/$proposalId/confirm", key.orEmpty(), body)) {
+        allowed(body, setOf("expected_version", "accept_route_change"), setOf("route_proposal_id"))
+        val accept = (body["accept_route_change"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: invalid("accept_route_change", "INVALID_BOOLEAN")
+        MutationResult(200, shoppingJson.encodeToJsonElement(confirmItemProposal(parseId(id), parseId(proposalId), version(body),
+            body["route_proposal_id"]?.takeUnless { it == JsonNull }?.let { parseId(string(it, "route_proposal_id")) }, accept)))
+    }
+    /** API-SESSION-07. */
+    fun rejectItemProposal(access: String, id: String, proposalId: String, key: String?, expected: String?): MutationResult = data.mutate(access,
+        MutationRequest("DELETE", "/shopping-sessions/$id/item-change-proposals/$proposalId", key.orEmpty(), JsonNull, buildJsonObject { put("expected_version", expected) })) {
+        rejectItemProposal(parseId(id), parseId(proposalId), expected?.toIntOrNull()?.takeIf { it > 0 } ?: invalid("expected_version", "INVALID_INTEGER"))
+        MutationResult(204)
+    }
+    /** API-ROUTE-04, same shape as createRoute: read, map I/O outside any transaction, commit with the version re-checked. */
+    suspend fun createRouteProposal(access: String, id: String, key: String?, body: JsonObject, planner: com.toked.smartshopping.backend.map.RoutePlanner?): MutationResult {
+        allowed(body, setOf("expected_version", "item_change_proposal_id", "start_location"))
+        if (key.isNullOrBlank()) throw ApiFailure(400, "IDEMPOTENCY_KEY_REQUIRED")
+        val start = coordinate(body["start_location"], "start_location")
+        val sessionId = parseId(id); val expected = version(body)
+        val proposalId = parseId(string(body["item_change_proposal_id"], "item_change_proposal_id"))
+        val targets = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { data.read(access) { changeTargets(sessionId, expected, proposalId) } }
+        planner ?: throw ApiFailure(503, "MAP_PROVIDER_UNCONFIGURED")
+        var planned: com.toked.smartshopping.backend.map.PlannedRoute? = null
+        var before: com.toked.smartshopping.backend.map.PlannedRoute? = null
+        var failure: String? = null
+        try {
+            val route = planner.plan(start, targets.after)
+            // The other stops alone are not an answer: the new item's place has to be on the route.
+            if (targets.added in route.missingRetailerIds) failure = "NO_STORE_FOUND"
+            else { before = targets.before.takeIf { it.isNotEmpty() }?.let { planner.plan(start, it) }; planned = route }
+        } catch (unavailable: com.toked.smartshopping.backend.map.RouteUnavailable) { failure = unavailable.code }
+        catch (_: com.toked.smartshopping.backend.catalog.ProviderFailure) { failure = "MAP_PROVIDER_UNAVAILABLE" }
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            data.mutate(access, MutationRequest("POST", "/shopping-sessions/$id/route-update-proposals", key, body)) {
+                val result = saveRouteProposal(sessionId, expected, proposalId, start, targets.added, planned, before?.line, failure)
+                MutationResult(202, shoppingJson.encodeToJsonElement(result), "/api/v1/shopping-sessions/$id/route-update-proposals/${result.id}")
+            }
+        }
+    }
+    /** API-ROUTE-05. */
+    fun routeProposal(access: String, id: String, proposalId: String): RouteUpdateProposal = data.read(access) { routeProposal(parseId(id), parseId(proposalId)) }
     /** API-SESSION-09. */
     fun completeSession(access: String, id: String, key: String?, body: JsonObject): MutationResult = data.mutate(access,
         MutationRequest("POST", "/shopping-sessions/$id/complete", key.orEmpty(), body)) {

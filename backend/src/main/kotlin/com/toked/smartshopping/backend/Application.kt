@@ -340,6 +340,43 @@ fun Application.authModule(service: AuthService, flows: AuthFlows? = null, catal
                     call.request.headers["Idempotency-Key"], b) }
                 call.respond(Envelope(result.data, meta(call)))
             }
+            post("/shopping-sessions/{session_id}/item-change-proposals") {
+                val access = bearer(call)
+                val b = body(call, setOf("expected_version", "kind", "offer_ref", "expected_offer_version", "quantity"), setOf("item_id", "priority"), stringsOnly = false)
+                val result = withContext(Dispatchers.IO) { plans.createItemProposal(access, call.parameters["session_id"]!!, call.request.headers["Idempotency-Key"], b) }
+                result.location?.let { call.response.header(HttpHeaders.Location, it) }
+                call.respond(HttpStatusCode.Created, Envelope(result.data, meta(call)))
+            }
+            get("/shopping-sessions/{session_id}/item-change-proposals/{proposal_id}") {
+                val result = withContext(Dispatchers.IO) { plans.itemProposal(bearer(call), call.parameters["session_id"]!!, call.parameters["proposal_id"]!!) }
+                call.respond(Envelope(result, meta(call)))
+            }
+            post("/shopping-sessions/{session_id}/item-change-proposals/{proposal_id}/confirm") {
+                val access = bearer(call)
+                val b = body(call, setOf("expected_version", "accept_route_change"), setOf("route_proposal_id"), stringsOnly = false)
+                val result = withContext(Dispatchers.IO) { plans.confirmItemProposal(access, call.parameters["session_id"]!!, call.parameters["proposal_id"]!!,
+                    call.request.headers["Idempotency-Key"], b) }
+                call.respond(Envelope(result.data, meta(call)))
+            }
+            delete("/shopping-sessions/{session_id}/item-change-proposals/{proposal_id}") {
+                val p = call.request.queryParameters
+                if ((p.names() - setOf("expected_version")).isNotEmpty()) throw ApiFailure(400, "UNKNOWN_FIELD")
+                val access = bearer(call)
+                withContext(Dispatchers.IO) { plans.rejectItemProposal(access, call.parameters["session_id"]!!, call.parameters["proposal_id"]!!,
+                    call.request.headers["Idempotency-Key"], p["expected_version"]) }
+                call.respond(HttpStatusCode.NoContent)
+            }
+            post("/shopping-sessions/{session_id}/route-update-proposals") {
+                val access = bearer(call)
+                val b = body(call, setOf("expected_version", "item_change_proposal_id", "start_location"), stringsOnly = false)
+                val result = plans.createRouteProposal(access, call.parameters["session_id"]!!, call.request.headers["Idempotency-Key"], b, planner)
+                result.location?.let { call.response.header(HttpHeaders.Location, it) }
+                call.respond(HttpStatusCode.Accepted, Envelope(result.data, meta(call)))
+            }
+            get("/shopping-sessions/{session_id}/route-update-proposals/{route_proposal_id}") {
+                val result = withContext(Dispatchers.IO) { plans.routeProposal(bearer(call), call.parameters["session_id"]!!, call.parameters["route_proposal_id"]!!) }
+                call.respond(Envelope(result, meta(call)))
+            }
             post("/shopping-sessions/{session_id}/complete") {
                 val access = bearer(call)
                 val b = body(call, setOf("expected_version", "confirmed_skip_pending_ids"), stringsOnly = false)
@@ -413,6 +450,11 @@ fun Application.authModule(service: AuthService, flows: AuthFlows? = null, catal
                 val result = products.catalog(access,id,CatalogFilter(p["retailer_id"],p["store_id"],p["category_id"],p["q"],p["brand_id"],p["sort"] ?: "RELEVANCE",queryLimit(call),p["cursor"]))
                 products.pending(access,id)?.let { ticket -> this@authModule.launch { products.refresh(ticket) } }
                 call.respond(Envelope(result,meta(call)))
+            }
+            get("/plans/{plan_id}/product-comparisons") {
+                val p = call.request.queryParameters
+                if ((p.names() - setOf("q","category_id","limit","cursor")).isNotEmpty()) throw ApiFailure(400,"UNKNOWN_FIELD")
+                call.respond(Envelope(products.comparisons(bearer(call),call.parameters["plan_id"]!!,p["q"],p["category_id"],queryLimit(call),p["cursor"]),meta(call)))
             }
             post("/plans/{plan_id}/catalog-refresh") {
                 val b = body(call,setOf("expected_version"),stringsOnly=false)

@@ -34,6 +34,11 @@ class CatalogControllerTest {
         override suspend fun refreshCatalog(planId: String,intent: CatalogRefreshIntent): ShoppingPlan {
             refreshes+=intent;refreshFailure?.let {throw it};view=view.copy(plan=view.plan.copy(version=view.plan.version+1));return view.plan
         }
+        val comparisons=mutableListOf<Pair<String?,String?>>()
+        override suspend fun comparisons(planId: String,filter: CatalogFilter,cursor: String?): ComparisonPage {
+            comparisons+=filter.category to cursor
+            return ComparisonPage(listOf(ComparisonGroup("Rau",listOf(catalogOffer("g-$cursor")),true,"kg",null)),if(cursor==null) "page-2" else null)
+        }
         val adds=mutableListOf<PlanMutation>()
         var addFailure: Exception?=null
         override suspend fun addItem(planId: String,mutation: PlanMutation): ShoppingPlanView {
@@ -49,6 +54,17 @@ class CatalogControllerTest {
     }
     private fun TestScope.controller(g: Gateway,ended: ()->Unit={})=CatalogController(g,backgroundScope+UnconfinedTestDispatcher(testScheduler),{},ended)
 
+    @Test fun compareViewPagesGroupsAndPickModeNeverTouchesThePlan()=runTest {
+        val g=Gateway();val picked=mutableListOf<Offer>()
+        val c=CatalogController(g,backgroundScope+UnconfinedTestDispatcher(testScheduler),{},{}) { picked+=it }
+        c.open(g.view,CatalogFilter(retailer="r1",category="c1"))
+        assertEquals(CatalogFilter(retailer="r1",category="c1"),g.queries.last().first)
+        c.onAction(CatalogAction.Compare(true))
+        assertEquals(listOf("c1" to null),g.comparisons);assertEquals(1,c.state.value.groups.size);assertTrue(c.state.value.items.isEmpty());assertFalse(c.state.value.loading)
+        c.onAction(CatalogAction.More);assertEquals("page-2",g.comparisons.last().second);assertEquals(2,c.state.value.groups.size);assertNull(c.state.value.nextCursor)
+        c.onAction(CatalogAction.Add(catalogOffer("picked")));assertEquals("picked",picked.single().ref.id);assertTrue(g.adds.isEmpty())
+        c.onAction(CatalogAction.Compare(false));assertTrue(c.state.value.groups.isEmpty());assertEquals(1,c.state.value.items.size)
+    }
     @Test fun searchFiltersAndPaginationKeepPlanContext()=runTest {
         val g=Gateway();val c=controller(g);c.open(g.view)
         c.onAction(CatalogAction.Query(" sữa & gạo "));c.onAction(CatalogAction.Search)

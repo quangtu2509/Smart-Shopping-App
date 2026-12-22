@@ -40,9 +40,9 @@ class ShoppingSessionsTest {
     @After fun close() { if (::db.isInitialized) db.close() }
 
     /** A finalized Plan with one priced item (2 × 15000) and one custom item without a price. */
-    private fun finalizedPlan(): PlanView {
+    private fun finalizedPlan(selections: String = """{"retailer_id":"plan-retailer-a","store_id":null}"""): PlanView {
         val id = data<PlanView>(plans.create(token, key(), obj(
-            """{"budget":"500000","currency":"VND","selections":[{"retailer_id":"plan-retailer-a","store_id":null}],"category_ids":["plan-food"]}"""))).plan.id
+            """{"budget":"500000","currency":"VND","selections":[$selections],"category_ids":["plan-food"]}"""))).plan.id
         val storage = ShoppingData(db, auth)
         fun mutate(block: ShoppingWrite.() -> PlanView) = storage.mutate(token, MutationRequest("POST", "/plans/$id/test", key(), JsonObject(emptyMap()))) {
             MutationResult(200, Json.encodeToJsonElement(block()))
@@ -281,6 +281,119 @@ class ShoppingSessionsTest {
         val pending = session.getValue("items").jsonArray.map { "\"${it.jsonObject.getValue("id").jsonPrimitive.content}\"" }
         assertEquals(HttpStatusCode.OK, send(HttpMethod.Post, "/shopping-sessions/$sessionId/complete", """{"expected_version":1,"confirmed_skip_pending_ids":$pending}""").status)
         assertEquals("COMPLETED", data(send(HttpMethod.Get, "/plans/$id/route-runs/$runId")).getValue("result").jsonObject.getValue("status").jsonPrimitive.content)
+    }
+
+    private fun catalogOffer(retailer: String, price: String): Offer {
+        val product = Product("change-$retailer", "Món mới $retailer", "plan-food", "hộp", "1")
+        val offer = Offer(OfferRef(OfferKind.CATALOG, "change-offer-$retailer"), "v1", product, retailer_id = retailer, price = price, currency = "VND",
+            source = "FIXTURE", observed_at = "2026-11-01T00:00:00Z", price_scope = PriceScope.RETAILER, freshness = Freshness.FRESH)
+        db.transaction { c ->
+            execute(c, "INSERT INTO shopping_products(id,category_id,payload) VALUES (?,?,?::jsonb)", product.id, product.category_id, Json.encodeToString(product))
+            execute(c, "INSERT INTO shopping_offers(kind,id,product_id,retailer_id,currency,payload) VALUES ('CATALOG',?,?,?,'VND',?::jsonb)", offer.ref.id, product.id, retailer, shoppingJson.encodeToString(offer))
+        }
+        return offer
+    }
+    /** SESSION-03 without a route: propose, reject, expire, confirm. Proposals never touch the Session; confirming is one version step. */
+    @Test fun addingAndReplacingItemsWhileShoppingKeepsTheOldItemAndItsLink() {
+        val plan = finalizedPlan(); var session = data<SessionView>(start(plan)); val offer = catalogOffer("plan-retailer-a", "600000"); val foreign = catalogOffer("plan-retailer-b", "1000")
+        val priced = session.items.single { it.product_id != null }; val custom = session.items.single { it.product_id == null }
+        fun propose(extra: String, o: Offer = offer, version: Int = session.version, quantity: String = "1", access: String = token) = data<ItemChangeProposal>(plans.createItemProposal(access, session.id, key(),
+            obj("""{"expected_version":$version,"offer_ref":{"kind":"CATALOG","id":"${o.ref.id}"},"expected_offer_version":"${o.version}","quantity":"$quantity",$extra}""")))
+        fun confirm(proposal: ItemChangeProposal, requestKey: String = key(), version: Int = session.version) = plans.confirmItemProposal(token, session.id, proposal.id, requestKey,
+            obj("""{"expected_version":$version,"accept_route_change":false}"""))
+        val add = """"kind":"ADD""""; val replace = """"kind":"REPLACE","item_id":"${priced.id}""""
+        failure("RESOURCE_NOT_FOUND") { propose(add, access = other) }
+        failure("VERSION_CONFLICT") { propose(add, version = 9) }
+        failure("VALIDATION_ERROR") { propose(add, foreign) }
+        failure("VALIDATION_ERROR") { propose(add, quantity = "0") }
+        failure("VALIDATION_ERROR") { propose(""""kind":"REPLACE"""") }
+        failure("VALIDATION_ERROR") { propose("""$add,"item_id":"${priced.id}"""") }
+        failure("PRICE_CHANGED") { propose(add, offer.copy(version = "v0")) }
+
+        val rejected = propose(add)
+        assertEquals(Priority.RECOMMENDED, rejected.priority); assertFalse(rejected.route_recalculation_required); assertEquals(listOf("OVER_BUDGET"), rejected.warnings.map { it.code })
+        assertEquals(rejected, plans.itemProposal(token, session.id, rejected.id))
+        failure("RESOURCE_NOT_FOUND") { plans.itemProposal(other, session.id, rejected.id) }
+        assertEquals(204, plans.rejectItemProposal(token, session.id, rejected.id, key(), "1").status)
+        assertEquals(session, plans.session(token, session.id), "a rejected proposal changes nothing")
+        failure("RESOURCE_NOT_FOUND") { confirm(rejected) }
+
+        val superseded = propose(add); val first = propose(add)
+        failure("RESOURCE_NOT_FOUND") { confirm(superseded) }
+        val confirmed = confirm(first, "confirm-once"); session = data(confirmed)
+        assertEquals(confirmed, confirm(first, "confirm-once", version = 1), "a retry never adds the item twice")
+        val added = session.items.single { it.origin == ItemOrigin.ADDED_DURING_SHOPPING }
+        assertEquals(2, session.version); assertEquals(ItemOutcome.PENDING, added.status); assertEquals("600000", added.selected_price_snapshot?.price); assertNull(added.replaces_session_item_id)
+        assertEquals("130000", session.active_budget.over_budget_amount, "over budget warns but never blocks")
+
+        // The Session moved on after this proposal, so it can no longer be confirmed.
+        val stale = propose(replace); session = outcome(session, custom.id, "PURCHASED")
+        failure("PROPOSAL_EXPIRED") { confirm(stale) }
+        failure("INVALID_STATE") { propose(""""kind":"REPLACE","item_id":"${custom.id}"""") }
+        val late = propose(replace)
+        db.transaction { c -> execute(c, "UPDATE shopping_item_proposals SET payload=jsonb_set(payload,'{expires_at}','\"2026-01-01T00:00:00Z\"')") }
+        failure("PROPOSAL_EXPIRED") { confirm(late) }
+        val change = propose(replace, quantity = "3"); assertEquals(Priority.ESSENTIAL, change.priority, "a replacement keeps the old priority")
+        session = data(confirm(change))
+        val new = session.items.single { it.origin == ItemOrigin.REPLACEMENT }
+        assertEquals(ItemOutcome.REPLACED, session.items.single { it.id == priced.id }.status); assertEquals(priced.id, new.replaces_session_item_id)
+        assertEquals("2400000", session.active_budget.selected_total, "the replaced item no longer counts")
+        failure("INVALID_STATE") { outcome(session, priced.id, "PENDING") }
+        val history = data<CompletionResult>(plans.completeSession(token, session.id, key(),
+            obj("""{"expected_version":${session.version},"confirmed_skip_pending_ids":["${added.id}","${new.id}"]}"""))).history
+        assertEquals(2, history.initial_items.size); assertEquals(4, history.final_items.size); assertEquals(ItemOutcome.REPLACED, history.final_items.single { it.id == priced.id }.status)
+    }
+    /** ROUTE-02: a place outside the active route needs a reviewed route; item and route then change together. */
+    @Test fun itemFromAPlaceOutsideTheRouteNeedsAnAcceptedRoute() = testApplication {
+        val found = mutableListOf<com.toked.smartshopping.backend.map.Place>()
+        val map = object : com.toked.smartshopping.backend.map.MapProvider {
+            override suspend fun places(name: String, center: Coordinate, radiusMeters: Int, limit: Int) = found.toList()
+            override suspend fun matrix(sources: List<Coordinate>, targets: List<Coordinate>, mode: String) = sources.map { targets.map { com.toked.smartshopping.backend.map.Leg(500.0, 90.0) } }
+            override suspend fun route(waypoints: List<Coordinate>, mode: String) = (waypoints.size - 1).let { legs -> com.toked.smartshopping.backend.map.RouteLine(
+                List(legs) { com.toked.smartshopping.backend.map.Leg(500.0, 90.0) }, waypoints.map { listOf(it.longitude, it.latitude) }, 500.0 * legs, 90.0 * legs) }
+        }
+        application { authModule(auth, map = map) }
+        val plan = finalizedPlan("""{"retailer_id":"plan-retailer-a"},{"retailer_id":"plan-retailer-b"}"""); val offer = catalogOffer("plan-retailer-b", "20000")
+        suspend fun send(method: HttpMethod, path: String, body: String? = null) = client.request("/api/v1$path") {
+            this.method = method; bearerAuth(token); header("Idempotency-Key", key())
+            if (body != null) { contentType(ContentType.Application.Json); setBody(body) }
+        }
+        suspend fun data(response: HttpResponse) = obj(response.bodyAsText()).getValue("data")
+        suspend fun code(response: HttpResponse) = obj(response.bodyAsText()).getValue("error").jsonObject.getValue("code").jsonPrimitive.content
+        val start = """"start_location":{"latitude":10.776,"longitude":106.7}"""
+        val route = Json.decodeFromJsonElement<RouteRun>(data(send(HttpMethod.Post, "/plans/${plan.plan.id}/route-runs",
+            """{"expected_version":${plan.plan.version},"plan_revision":1,$start,"manual_stops":[{"retailer_id":"plan-retailer-a","location":{"latitude":10.78,"longitude":106.71}}]}""")))
+        val session = data<SessionView>(start(plan, extra = ""","route_id":"${route.id}""""))
+        val base = "/shopping-sessions/${session.id}"
+        suspend fun propose(extra: String) = Json.decodeFromJsonElement<ItemChangeProposal>(data(send(HttpMethod.Post, "$base/item-change-proposals",
+            """{"expected_version":1,"offer_ref":{"kind":"CATALOG","id":"${offer.ref.id}"},"expected_offer_version":"v1","quantity":"1",$extra}""").also { assertEquals(HttpStatusCode.Created, it.status) }))
+        suspend fun reroute(p: ItemChangeProposal) = send(HttpMethod.Post, "$base/route-update-proposals", """{"expected_version":1,"item_change_proposal_id":"${p.id}",$start}""")
+        suspend fun confirm(p: ItemChangeProposal, extra: String) = send(HttpMethod.Post, "$base/item-change-proposals/${p.id}/confirm", """{"expected_version":1,$extra}""")
+
+        val add = propose(""""kind":"ADD""""); assertTrue(add.route_recalculation_required)
+        val failed = Json.decodeFromJsonElement<RouteUpdateProposal>(data(reroute(add)))
+        assertEquals("FAILED", failed.status); assertEquals("NO_STORE_FOUND", failed.error?.code); assertNull(failed.proposed_route)
+        assertEquals("ROUTE_CONFIRMATION_REQUIRED", code(confirm(add, """"accept_route_change":true,"route_proposal_id":"${failed.id}"""")))
+        found += com.toked.smartshopping.backend.map.Place("p-b", "Chi nhánh B", "1 Đường B", Coordinate(10.79, 106.72), 900.0)
+        val response = reroute(add); assertEquals(HttpStatusCode.Accepted, response.status)
+        val ready = Json.decodeFromJsonElement<RouteUpdateProposal>(data(response))
+        assertEquals("READY", ready.status); assertEquals(setOf("plan-retailer-a", "plan-retailer-b"), ready.proposed_route!!.stops.map { it.retailer_id }.toSet())
+        assertEquals(500.0, ready.distance_delta_meters); assertEquals(90.0, ready.duration_delta_seconds)
+        assertEquals(ready, Json.decodeFromJsonElement(data(send(HttpMethod.Get, "$base/route-update-proposals/${ready.id}"))))
+        assertEquals("ROUTE_CONFIRMATION_REQUIRED", code(confirm(add, """"accept_route_change":false""")))
+        assertEquals(session, plans.session(token, session.id), "proposals leave the items and the active route alone")
+        assertEquals(HttpStatusCode.NoContent, send(HttpMethod.Delete, "$base/item-change-proposals/${add.id}?expected_version=1").status)
+        assertEquals(HttpStatusCode.NotFound, send(HttpMethod.Get, "$base/route-update-proposals/${ready.id}").status)
+
+        // Replacing the only item bought at A: nothing is left there, so the new route goes to B only.
+        val replace = propose(""""kind":"REPLACE","item_id":"${session.items.single { it.product_id != null }.id}"""")
+        val only = Json.decodeFromJsonElement<RouteUpdateProposal>(data(reroute(replace)))
+        assertEquals(listOf("plan-retailer-b"), only.proposed_route!!.stops.map { it.retailer_id }); assertEquals(0.0, only.distance_delta_meters)
+        val done = Json.decodeFromJsonElement<SessionView>(data(confirm(replace, """"accept_route_change":true,"route_proposal_id":"${only.id}"""").also { assertEquals(HttpStatusCode.OK, it.status) }))
+        assertEquals(2, done.version); assertEquals(only.proposed_route!!.id, done.active_route!!.getValue("id").jsonPrimitive.content)
+        assertEquals("ACTIVE", done.active_route!!.getValue("status").jsonPrimitive.content)
+        assertEquals("INVALIDATED", plans.routeRun(token, plan.plan.id, route.id).status)
+        assertEquals("plan-retailer-b", done.items.single { it.origin == ItemOrigin.REPLACEMENT }.retailer_id)
     }
 
     @Test fun routeWithoutGeoapifyKeyIsUnavailableNotFake() = testApplication {

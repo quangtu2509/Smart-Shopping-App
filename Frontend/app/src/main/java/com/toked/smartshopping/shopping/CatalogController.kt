@@ -16,6 +16,8 @@ data class CatalogUiState(
     val pending: CatalogRefreshIntent? = null, val retrySeconds: Int = 0,
     /** Offer whose add-to-list request is in flight; one at a time because each add advances the Plan version. */
     val adding: OfferRef? = null,
+    /** COMPARE-01 view: `groups` replace `items`; the retailer, brand and sort filters do not apply. */
+    val compare: Boolean = false, val groups: List<ComparisonGroup> = emptyList(),
     val filtersOpen: Boolean = false, val brands: List<PlanReference> = emptyList(), val brandCursor: String? = null, val brandsLoading: Boolean = false,
 )
 sealed interface CatalogAction {
@@ -25,6 +27,7 @@ sealed interface CatalogAction {
     data class Category(val id: String?): CatalogAction
     data class Brand(val id: String?): CatalogAction
     data class Sort(val value: String): CatalogAction
+    data class Compare(val on: Boolean): CatalogAction
     data object Reload: CatalogAction
     data object More: CatalogAction
     data object Refresh: CatalogAction
@@ -35,17 +38,20 @@ sealed interface CatalogAction {
 
 /** Owned by the same ViewModel scope/session as Plan; composition only renders and sends actions. */
 class CatalogController(private val gateway: PlanGateway, private val scope: CoroutineScope,
-    private val onPlan: (ShoppingPlanView)->Unit, private val onSessionEnded: ()->Unit) {
+    private val onPlan: (ShoppingPlanView)->Unit, private val onSessionEnded: ()->Unit,
+    /** SESSION-03: while shopping, a chosen offer goes to the Session instead of the Plan's list. */
+    private val onPick: ((Offer)->Unit)? = null) {
     private val mutable=MutableStateFlow(CatalogUiState())
     val state=mutable.asStateFlow()
     private var loadJob: Job?=null;private var addJob: Job?=null;private var timerJob: Job?=null;private var brandJob: Job?=null
     private val seenCursors=mutableSetOf<String>()
     fun clear() { close();mutable.value=CatalogUiState() }
     fun close() { loadJob?.cancel();addJob?.cancel();timerJob?.cancel();brandJob?.cancel();seenCursors.clear() }
-    fun open(view: ShoppingPlanView) {
+    fun open(view: ShoppingPlanView,initial: CatalogFilter?=null) {
         close()
-        val filter=state.value.takeIf { it.plan?.plan?.id==view.plan.id }?.filter ?: CatalogFilter()
-        mutable.value=CatalogUiState(plan=view,filter=filter,search=filter.query)
+        val last=state.value.takeIf { it.plan?.plan?.id==view.plan.id && initial==null }
+        val filter=initial ?: last?.filter ?: CatalogFilter()
+        mutable.value=CatalogUiState(plan=view,filter=filter,search=filter.query,compare=last?.compare==true)
         load(bootstrap=true)
     }
     /** Keeps "đã thêm" marks and the budget bar in step with edits made on the selected list. */
@@ -58,10 +64,11 @@ class CatalogController(private val gateway: PlanGateway, private val scope: Cor
             is CatalogAction.Category -> change(state.value.filter.copy(category=action.id))
             is CatalogAction.Brand -> change(state.value.filter.copy(brand=action.id))
             is CatalogAction.Sort -> if(action.value in setOf("RELEVANCE","PRICE_ASC","PRICE_DESC")) change(state.value.filter.copy(sort=action.value))
+            is CatalogAction.Compare -> if(action.on!=state.value.compare && !state.value.refreshing) { mutable.update { it.copy(compare=action.on,nextCursor=null) };load() }
             CatalogAction.Reload -> load()
             CatalogAction.More -> load(more=true)
             CatalogAction.Refresh -> refresh()
-            is CatalogAction.Add -> add(action.offer)
+            is CatalogAction.Add -> onPick?.invoke(action.offer) ?: add(action.offer)
             is CatalogAction.Filters -> { mutable.update { it.copy(filtersOpen=action.open) };if(action.open && state.value.brands.isEmpty()) brands(false) }
             CatalogAction.MoreBrands -> brands(true)
         }
@@ -76,9 +83,16 @@ class CatalogController(private val gateway: PlanGateway, private val scope: Cor
         val cursor=if(more) s.nextCursor ?: return else null
         loadJob?.cancel()
         if(!more) seenCursors.clear()
-        mutable.update { it.copy(loading=true,error=null,message=null,items=if(more) it.items else emptyList(),nextCursor=if(more) it.nextCursor else null) }
+        mutable.update { it.copy(loading=true,error=null,message=null,items=if(more) it.items else emptyList(),groups=if(more) it.groups else emptyList(),nextCursor=if(more) it.nextCursor else null) }
         loadJob=scope.launch {
             try {
+                if(s.compare) {
+                    val page=gateway.comparisons(id,s.filter,cursor)
+                    currentCoroutineContext().ensureActive()
+                    if(page.nextCursor!=null && !seenCursors.add(page.nextCursor)) throw AuthFailure.InvalidResponse()
+                    mutable.update { it.copy(groups=(if(more) it.groups else emptyList())+page.groups,nextCursor=page.nextCursor) }
+                    return@launch
+                }
                 val page=gateway.catalog(id,s.filter,cursor)
                 currentCoroutineContext().ensureActive()
                 apply(page,more)
@@ -118,7 +132,8 @@ class CatalogController(private val gateway: PlanGateway, private val scope: Cor
         val plan=gateway.refreshCatalog(id,intent)
         currentCoroutineContext().ensureActive()
         updatePlan(view.copy(plan=plan))
-        mutable.update { it.copy(pending=null,status="LOADING",nextCursor=null) }
+        // The refresh reports through the catalog page, so it ends in the By Store view.
+        mutable.update { it.copy(pending=null,status="LOADING",nextCursor=null,compare=false,groups=emptyList()) }
         poll(id,state.value.filter)
     }
     private suspend fun poll(id: String,filter: CatalogFilter) {

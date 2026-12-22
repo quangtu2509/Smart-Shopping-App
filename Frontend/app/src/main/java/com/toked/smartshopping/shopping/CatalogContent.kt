@@ -33,7 +33,9 @@ import java.math.RoundingMode
 @Composable
 fun CatalogContent(state: CatalogUiState, references: PlanUiState, onAction: (CatalogAction)->Unit, onBack: ()->Unit,
     modifier: Modifier=Modifier, imageContent: @Composable (Offer,Modifier)->Unit = { offer,imageModifier -> CatalogImage(offer,imageModifier) },
-    onOpenList: ()->Unit = {}, onAddCustom: ()->Unit = {}) {
+    onOpenList: ()->Unit = {}, onAddCustom: ()->Unit = {},
+    /** Set while shopping (SESSION-03): choosing an offer for the running Session, so the finalized list's actions are hidden. */
+    pickTitle: String? = null) {
     BackHandler(onBack=onBack)
     val colors=MaterialTheme.colorScheme
     val plan=state.plan?.plan
@@ -41,11 +43,11 @@ fun CatalogContent(state: CatalogUiState, references: PlanUiState, onAction: (Ca
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp).heightIn(min=56.dp),verticalAlignment=Alignment.CenterVertically) {
                 IconButton(onBack) { Icon(painterResource(R.drawable.ic_auth_arrow_back),"Quay lại kế hoạch") }
-                Text("Chọn sản phẩm",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
-                IconButton({ onAction(CatalogAction.Filters(true)) }) { Icon(painterResource(R.drawable.ic_catalog_filter),"Bộ lọc sản phẩm") }
+                Text(pickTitle ?: "Chọn sản phẩm",Modifier.weight(1f).padding(end=8.dp),maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.SemiBold)
+                if(!state.compare) IconButton({ onAction(CatalogAction.Filters(true)) }) { Icon(painterResource(R.drawable.ic_catalog_filter),"Bộ lọc sản phẩm") }
             }
             LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("catalog-list"),contentPadding=PaddingValues(start=16.dp,end=16.dp,bottom=24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                if(plan!=null) item {
+                if(plan!=null && pickTitle==null) item {
                     Surface(shape=RoundedCornerShape(20.dp),color=colors.surfaceContainerLowest) {
                         Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                             FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
@@ -71,7 +73,14 @@ fun CatalogContent(state: CatalogUiState, references: PlanUiState, onAction: (Ca
                         IconButton({onAction(CatalogAction.Search)}) { Icon(painterResource(R.drawable.ic_auth_arrow_forward),"Tìm sản phẩm") }
                     }
                 }
-                item {
+                // BR-30: from two chains on, the same catalog can be read by place or product by product.
+                if((plan?.selections?.mapNotNull {it.retailerId}?.distinct()?.size ?: 0)>1) item {
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        FilterChip(!state.compare,{onAction(CatalogAction.Compare(false))},label={Text("Theo nơi mua")},enabled=!state.refreshing)
+                        FilterChip(state.compare,{onAction(CatalogAction.Compare(true))},label={Text("So sánh giá")},enabled=!state.refreshing)
+                    }
+                }
+                if(!state.compare) item {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         FilterChip(state.filter.retailer==null,{onAction(CatalogAction.Retailer(null))},label={Text("Tất cả nơi mua")})
                         plan?.selections?.mapNotNull {it.retailerId}?.distinct()?.forEach { id ->
@@ -85,10 +94,11 @@ fun CatalogContent(state: CatalogUiState, references: PlanUiState, onAction: (Ca
                         plan?.categoryIds?.forEach {id -> FilterChip(state.filter.category==id,{onAction(CatalogAction.Category(id))},label={Text(references.categories.firstOrNull {it.id==id}?.name ?: "Nhóm hàng đã chọn")}) }
                     }
                 }
-                item {
+                if(!state.compare) item {
                     FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                         TextButton({onAction(CatalogAction.Filters(true))}) { Text(sortLabel(state.filter.sort)) }
-                        TextButton({onAction(CatalogAction.Refresh)},enabled=!state.refreshing && state.retrySeconds==0) {
+                        // The server only refreshes a Plan that is still being edited.
+                        if(pickTitle==null) TextButton({onAction(CatalogAction.Refresh)},enabled=!state.refreshing && state.retrySeconds==0) {
                             Text(when { state.refreshing -> "Đang cập nhật…";state.retrySeconds>0 -> "Thử lại sau ${state.retrySeconds}s";state.pending!=null -> "Thử cập nhật lại";else -> "Cập nhật sản phẩm" })
                         }
                     }
@@ -98,14 +108,21 @@ fun CatalogContent(state: CatalogUiState, references: PlanUiState, onAction: (Ca
                 }
                 state.error?.let { error -> item { CatalogNotice(error,true);TextButton({onAction(CatalogAction.Reload)}) { Text("Tải lại danh sách") } } }
                 state.message?.let { message -> item { CatalogNotice(message) } }
-                if(state.status=="PARTIAL") item { CatalogNotice("Một phần dữ liệu chưa đầy đủ. Những sản phẩm đã tải vẫn được hiển thị.") }
-                state.warnings.distinctBy {it.code}.take(3).forEach {w -> item(key="warning-${w.code}") { CatalogNotice(w.message) } }
-                if(state.items.isEmpty() && !state.loading && !state.refreshing) item {
+                if(state.compare) {
+                    item { CatalogNotice("Chỉ ghép sản phẩm có tên giống hệt nhau, có thể khác khối lượng. Hãy xem kỹ tên trước khi chọn.") }
+                    if(state.groups.isEmpty() && !state.loading && state.error==null) item { CatalogNotice("Chưa có sản phẩm nào trùng tên giữa các nơi mua. Thử từ khóa khác hoặc xem theo nơi mua.") }
+                    items(state.groups,key={"group-${it.offers.first().ref.id}"}) { group ->
+                        ComparisonCard(group,references,state.adding,state.adding==null,{ offer -> pickTitle==null && state.plan?.items?.any {it.productId==offer.product?.id}==true },{onAction(CatalogAction.Add(it))})
+                    }
+                }
+                if(!state.compare && state.status=="PARTIAL") item { CatalogNotice("Một phần dữ liệu chưa đầy đủ. Những sản phẩm đã tải vẫn được hiển thị.") }
+                if(!state.compare) state.warnings.distinctBy {it.code}.take(3).forEach {w -> item(key="warning-${w.code}") { CatalogNotice(w.message) } }
+                if(!state.compare && state.items.isEmpty() && !state.loading && !state.refreshing) item {
                     Surface(shape=RoundedCornerShape(20.dp),color=colors.surfaceContainerLowest) {
                         Column(Modifier.fillMaxWidth().padding(24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                             Text(if(state.status=="FAILED") "Chưa tải được sản phẩm" else "Chưa có sản phẩm phù hợp",style=MaterialTheme.typography.titleLarge)
                             Text("Bạn có thể thay đổi tìm kiếm, bộ lọc hoặc cập nhật dữ liệu. Kế hoạch vẫn được giữ.",color=colors.onSurfaceVariant)
-                            if(plan!=null && plan.status!=PlanState.DRAFT) OutlinedButton(onAddCustom,Modifier.fillMaxWidth()) { Text("Tự nhập món này") }
+                            if(plan!=null && plan.status!=PlanState.DRAFT && pickTitle==null) OutlinedButton(onAddCustom,Modifier.fillMaxWidth()) { Text("Tự nhập món này") }
                         }
                     }
                 }
@@ -119,17 +136,17 @@ fun CatalogContent(state: CatalogUiState, references: PlanUiState, onAction: (Ca
                         }
                     }
                     items(offers,key={"${it.ref.kind}:${it.ref.id}"}) { offer ->
-                        val added=offer.product?.id?.let { id -> state.plan?.items?.any {it.productId==id} }==true
+                        val added=pickTitle==null && offer.product?.id?.let { id -> state.plan?.items?.any {it.productId==id} }==true
                         ProductCard(offer,added,state.adding==offer.ref,state.adding==null && !state.refreshing,{onAction(CatalogAction.Add(offer))},imageContent)
                     }
                 }
-                state.retailers.filter {it.status in setOf("FAILED","EMPTY")}.forEach {r -> item(key="source-${r.id}") {
+                if(!state.compare) state.retailers.filter {it.status in setOf("FAILED","EMPTY")}.forEach {r -> item(key="source-${r.id}") {
                     CatalogNotice("${retailerName(r.id,references)}: ${if(r.status=="EMPTY") "chưa có sản phẩm phù hợp" else "chưa cập nhật được dữ liệu"}.")
                 } }
                 if(state.nextCursor!=null) item { OutlinedButton({onAction(CatalogAction.More)},Modifier.fillMaxWidth(),enabled=!state.loading && !state.refreshing) { Text("Tải thêm sản phẩm") } }
             }
             val items=state.plan?.items.orEmpty()
-            if(plan!=null && items.isNotEmpty()) Surface(shadowElevation=3.dp,color=colors.surface) {
+            if(plan!=null && items.isNotEmpty() && pickTitle==null) Surface(shadowElevation=3.dp,color=colors.surface) {
                 Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f)) {
                         Text("${items.size} món đã chọn",style=MaterialTheme.typography.labelLarge)
@@ -166,7 +183,7 @@ fun CatalogContent(state: CatalogUiState, references: PlanUiState, onAction: (Ca
                 Text(name,style=MaterialTheme.typography.titleSmall,maxLines=3,overflow=TextOverflow.Ellipsis)
                 Text(listOfNotNull(offer.product?.brandName,offer.product?.packageLabel ?: offer.product?.unit).joinToString(" · "),style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant,maxLines=2,overflow=TextOverflow.Ellipsis)
                 FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(2.dp)) {
-                    Text(catalogPrice(offer),style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold,color=if(offer.price==null) colors.onSurfaceVariant else colors.primary)
+                    Text(catalogPrice(offer),style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold,color=if(offer.price==null || offer.freshness=="EXPIRED") colors.onSurfaceVariant else colors.primary)
                     salePercent(offer)?.let { percent ->
                         Text(planMoney(offer.listPrice!!.amount.toPlainString(),offer.listPrice.currency),style=MaterialTheme.typography.bodySmall,
                             color=colors.onSurfaceVariant,textDecoration=TextDecoration.LineThrough)
@@ -175,12 +192,42 @@ fun CatalogContent(state: CatalogUiState, references: PlanUiState, onAction: (Ca
                         }
                     }
                 }
-                Text(freshnessLabel(offer.freshness),style=MaterialTheme.typography.labelSmall,color=colors.onSurfaceVariant)
+                Text(freshnessLabel(offer.freshness),style=MaterialTheme.typography.labelSmall,color=if(offer.freshness=="EXPIRED") colors.error else colors.onSurfaceVariant)
+                if(offer.price!=null) Text(priceSource(offer),style=MaterialTheme.typography.labelSmall,color=colors.onSurfaceVariant)
             }
-            when {
-                adding -> CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp))
-                added -> Icon(painterResource(R.drawable.ic_auth_check),"Đã thêm $name vào danh sách",Modifier.padding(12.dp).size(24.dp),tint=colors.primary)
-                else -> FilledTonalIconButton(onAdd,enabled=enabled) { Icon(painterResource(R.drawable.ic_cart_add),"Thêm $name vào giỏ hàng",Modifier.size(22.dp)) }
+            AddButton(name,added,adding,enabled,onAdd)
+        }
+    }
+}
+@Composable private fun AddButton(name: String,added: Boolean,adding: Boolean,enabled: Boolean,onAdd: ()->Unit) = when {
+    adding -> CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp))
+    added -> Icon(painterResource(R.drawable.ic_auth_check),"Đã thêm $name vào danh sách",Modifier.padding(12.dp).size(24.dp),tint=MaterialTheme.colorScheme.primary)
+    else -> FilledTonalIconButton(onAdd,enabled=enabled) { Icon(painterResource(R.drawable.ic_cart_add),"Thêm $name vào giỏ hàng",Modifier.size(22.dp)) }
+}
+/** COMPARE-01: one product across chains, best usable price first (server order). Every offer keeps its own full name for checking. */
+@Composable private fun ComparisonCard(group: ComparisonGroup,references: PlanUiState,adding: OfferRef?,enabled: Boolean,added: (Offer)->Boolean,onAdd: (Offer)->Unit) {
+    val colors=MaterialTheme.colorScheme
+    Surface(shape=RoundedCornerShape(16.dp),color=colors.surfaceContainerLowest) {
+        Column(Modifier.fillMaxWidth().padding(14.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            Text(group.name,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
+            if(group.equivalent) Text("Tương đương, cần xác nhận",style=MaterialTheme.typography.labelMedium,color=colors.tertiary)
+            group.offers.forEach { offer ->
+                val name=offer.product?.name ?: group.name
+                HorizontalDivider()
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                        Text(retailerName(offer.retailerId,references)+if(offer.ref.id==group.cheapestId) " · Rẻ nhất" else "",style=MaterialTheme.typography.titleSmall,
+                            color=if(offer.ref.id==group.cheapestId) colors.primary else colors.onSurface)
+                        Text(name,style=MaterialTheme.typography.bodySmall)
+                        Text((if(offer.price==null) "Chưa có dữ liệu" else catalogPrice(offer))+
+                            (offer.unitPrice?.let { " · ${planMoney(it.amount.toPlainString(),it.currency)}/${if(group.unit=="l") "lít" else group.unit}" } ?: ""),
+                            style=MaterialTheme.typography.titleSmall,color=if(offer.price==null || offer.freshness=="EXPIRED") colors.onSurfaceVariant else colors.primary)
+                        offer.promotion?.let { Text(it,style=MaterialTheme.typography.labelSmall) }
+                        Text(priceMeta(offer),style=MaterialTheme.typography.labelSmall,color=if(offer.freshness=="EXPIRED") colors.error else colors.onSurfaceVariant)
+                    }
+                    if(offer.stockStatus=="OUT_OF_STOCK") Text("Hết hàng",style=MaterialTheme.typography.labelMedium,color=colors.error)
+                    else AddButton(name,added(offer),adding==offer.ref,enabled) { onAdd(offer) }
+                }
             }
         }
     }
@@ -205,6 +252,11 @@ internal fun salePercent(offer: Offer): Int? {
     }
 }
 private fun retailerName(id: String?,references: PlanUiState)=references.retailers.firstOrNull {it.id==id}?.name ?: "Nơi mua đã chọn"
+/** PRICE-01: when the price was seen, what it applies to and where it came from. */
+internal fun priceSource(offer: Offer): String = listOfNotNull(offer.observedAt?.let { "Ghi nhận ${sessionTime(it)}" },
+    when(offer.priceScope) { "STORE" -> "giá tại chi nhánh";"USER_ENTERED" -> "giá bạn nhập";else -> "giá theo chuỗi" },
+    offer.source?.let { "nguồn ${it.substringAfter("://").substringBefore('/').removePrefix("www.")}" }).joinToString(" · ")
+internal fun priceMeta(offer: Offer): String = if(offer.price==null) freshnessLabel(offer.freshness) else "${freshnessLabel(offer.freshness)} · ${priceSource(offer)}"
 private fun sortLabel(sort: String)=when(sort) {"PRICE_ASC"->"Giá tăng dần";"PRICE_DESC"->"Giá giảm dần";else->"Phù hợp nhất"}
-private fun freshnessLabel(value: String)=when(value) {"FRESH"->"Có thời điểm ghi nhận";"STALE"->"Giá đã cũ · kiểm tra lại";"EXPIRED"->"Giá hết hiệu lực";else->"Chưa xác định độ mới"}
+private fun freshnessLabel(value: String)=when(value) {"FRESH"->"Giá mới trong 24 giờ";"STALE"->"Giá đã cũ · kiểm tra lại";"EXPIRED"->"Giá hết hiệu lực";else->"Chưa xác định độ mới"}
 private fun catalogPrice(offer: Offer)=offer.price?.let {planMoney(it.amount.toPlainString(),it.currency)} ?: "Chưa xác nhận giá"

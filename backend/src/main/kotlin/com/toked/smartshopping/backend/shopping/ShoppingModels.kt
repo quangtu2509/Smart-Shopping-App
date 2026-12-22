@@ -85,7 +85,7 @@ import kotlinx.serialization.Serializable
     val final_purchased_total: String, val is_complete: Boolean, val missing_purchased_price_item_ids: List<String>,
     val currency: String, val completed_at: String, val warnings: List<ShoppingWarning>,
 )
-/** API-SESSION-01..03. active_route stays null until ROUTE-01 exists; totals are computed from the immutable item snapshots. */
+/** API-SESSION-01..03. active_route is null when the Session started without a route; totals are computed from the immutable item snapshots. */
 @Serializable data class SessionView(
     val id: String, val version: Int, val plan_id: String, val plan_revision: Int, val status: String,
     val items: List<SessionItemSnapshot>, val active_route: kotlinx.serialization.json.JsonObject? = null, val active_budget: BudgetSummary,
@@ -103,7 +103,7 @@ import kotlinx.serialization.Serializable
     val id: String, val version: Int, val name: String, val source_plan_id: String?, val source_history_id: String?,
     val items: List<TemplateItem>, val created_at: String,
 )
-/** EQUIVALENT is part of the contract but not produced yet: without a reviewed equivalence rule, a non-exact need stays MISSING. */
+/** EQUIVALENT = same name words (shopping_match_key, V16), possibly another size; it always needs the User's confirmation. */
 @Serializable enum class MatchType { EXACT, EQUIVALENT, MISSING }
 @Serializable data class TemplateMatch(val template_item_id: String, val match_type: MatchType, val candidate_offers: List<Offer>, val requires_confirmation: Boolean)
 @Serializable data class TemplateReuseResult(val plan: Plan, val matches: List<TemplateMatch>, val warnings: List<ShoppingWarning> = emptyList())
@@ -136,6 +136,25 @@ data class ChosenStop(val location: Coordinate, val placeId: String? = null, val
 @Serializable data class RouteRun(
     val id: String, val kind: String = "ROUTE", val resource_id: String, val status: String, val input_version: Int,
     val result: RouteView?, val error: RunError?, val missing_retailer_ids: List<String>, val created_at: String, val expires_at: String,
+)
+/** API-COMPARE-01. `unit_price_unit` (kg/l) labels the offers' unit_price; `cheapest_offer_id` is null when prices are not comparable. */
+@Serializable data class ComparisonGroup(
+    val product: Product, val offers: List<Offer>, val match_type: String, val match_confidence: Double?, val requires_confirmation: Boolean,
+    val unit_price_unit: String?, val cheapest_offer_id: String?,
+)
+@Serializable data class ProductComparison(val groups: List<ComparisonGroup>, val next_cursor: String?, val warnings: List<ShoppingWarning> = emptyList())
+@Serializable enum class ChangeKind { ADD, REPLACE }
+/** API-SESSION-04/05. The place comes from the offer: catalog prices are chain-wide, so store_id is usually null. */
+@Serializable data class ItemChangeProposal(
+    val id: String, val session_id: String, val input_version: Int, val kind: ChangeKind, val item_id: String?, val offer_ref: OfferRef,
+    val expected_offer_version: String, val retailer_id: String?, val store_id: String?, val quantity: String, val priority: Priority,
+    val route_recalculation_required: Boolean, val expires_at: String, val warnings: List<ShoppingWarning>,
+)
+/** API-ROUTE-04/05. Deltas compare with what is left of the current route, both from the same start. */
+@Serializable data class RouteUpdateProposal(
+    val id: String, val item_change_proposal_id: String, val session_id: String, val input_version: Int, val status: String,
+    val proposed_route: RouteView?, val distance_delta_meters: Double?, val duration_delta_seconds: Double?, val expires_at: String,
+    val error: RunError?, val warnings: List<ShoppingWarning> = emptyList(),
 )
 @Serializable data class ItemInput(
     val quantity: String, val offer_ref: OfferRef? = null, val expected_offer_version: String? = null,

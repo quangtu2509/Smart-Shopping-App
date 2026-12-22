@@ -25,7 +25,7 @@ class PlanApiTest {
         val gateway = api()
         assertEquals("r1", gateway.planReferences("access", "retailers", "a+b/c").items.single().id)
         val ref = server.takeRequest()
-        assertEquals("a+b/c", ref.requestUrl!!.queryParameter("cursor")); assertEquals("20", ref.requestUrl!!.queryParameter("limit"))
+        assertEquals("a+b/c", ref.requestUrl!!.queryParameter("cursor")); assertEquals("100", ref.requestUrl!!.queryParameter("limit"))
         assertEquals("Bearer access", ref.getHeader("Authorization"))
         server.enqueue(MockResponse().setBody("""{"data":{"map":{"stores":[],"status":"EMPTY","attribution":[],"warnings":[]},"next_cursor":null}}"""))
         assertTrue(gateway.planStores("access", "r/1", "Khu A & B", null).items.isEmpty())

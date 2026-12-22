@@ -6,8 +6,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -35,7 +37,15 @@ internal fun checklistGroups(session: ShoppingSession): List<Pair<String?, List<
 
 /** Checklist while shopping, then the completed History. Totals are server values; a missing price is named, never 0 ₫. */
 @Composable
-fun SessionContent(state: SessionUiState, references: PlanUiState, onAction: (SessionAction) -> Unit, modifier: Modifier = Modifier) {
+fun SessionContent(state: SessionUiState, references: PlanUiState, onAction: (SessionAction) -> Unit, modifier: Modifier = Modifier,
+    picker: CatalogUiState = CatalogUiState(), onPickerAction: (CatalogAction) -> Unit = {}) {
+    state.change?.takeIf { state.session != null }?.let { change ->
+        CatalogContent(picker, references, onPickerAction, { onAction(SessionAction.CancelChange) }, modifier,
+            pickTitle = change.replaces?.let { "Thay ${it.name}" } ?: "Thêm món đang mua")
+        if (change.offer != null) ChangeDialog(state, change, change.offer, references, onAction)
+        LocationRequest(change.locating) { onAction(SessionAction.Located(it)) }
+        return
+    }
     BackHandler { onAction(SessionAction.Close) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val colors = MaterialTheme.colorScheme
@@ -52,6 +62,7 @@ fun SessionContent(state: SessionUiState, references: PlanUiState, onAction: (Se
                         else -> "Đang mở danh sách…"
                     }, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
+                if (session != null) TextButton({ onAction(SessionAction.StartChange()) }, enabled = !state.busy) { Text("+ Thêm món") }
             }
             LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("session-content"), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -60,7 +71,7 @@ fun SessionContent(state: SessionUiState, references: PlanUiState, onAction: (Se
                     history != null -> {
                         item { HistorySummary(history) }
                         items(history.items, key = { it.id }) { HistoryItem(it) }
-                        item { ListNotice("Tên, số lượng và giá là bản đã lưu khi chốt kế hoạch; lịch sử không đổi theo giá mới.") }
+                        item { ListNotice("Tên, số lượng và giá là bản đã lưu khi chốt kế hoạch hoặc khi thêm lúc đang mua; lịch sử không đổi theo giá mới.") }
                     }
                     session != null -> {
                         item { SessionBudget(session) }
@@ -106,6 +117,17 @@ fun SessionContent(state: SessionUiState, references: PlanUiState, onAction: (Se
             }
         }
     }
+    state.askRemove?.let { item ->
+        AlertDialog(onDismissRequest = { onAction(SessionAction.CancelRemove) },
+            title = { Text("Không mua ${item.name}?") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Bỏ khỏi lần mua này, hoặc tìm sản phẩm khác để thay. Món cũ vẫn được ghi trong lịch sử.")
+                OutlinedButton({ onAction(SessionAction.StartChange(item.id)) }, Modifier.fillMaxWidth()) { Text("Tìm sản phẩm thay thế") }
+                OutlinedButton({ onAction(SessionAction.Outcome(item.id, "REMOVED_BY_USER")) }, Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error)) { Text("Bỏ sản phẩm") }
+            } },
+            confirmButton = { TextButton({ onAction(SessionAction.CancelRemove) }) { Text("Đóng") } })
+    }
     if (state.confirmComplete && session != null) {
         val pending = session.items.filter { it.status == "PENDING" }
         AlertDialog(onDismissRequest = { onAction(SessionAction.CancelComplete) },
@@ -115,6 +137,46 @@ fun SessionContent(state: SessionUiState, references: PlanUiState, onAction: (Se
             dismissButton = { TextButton({ onAction(SessionAction.CancelComplete) }) { Text("Tiếp tục mua") } },
             confirmButton = { TextButton({ onAction(SessionAction.ConfirmComplete) }) { Text(if (pending.isEmpty()) "Hoàn tất" else "Bỏ qua và hoàn tất") } })
     }
+}
+
+/** Quantity first; for a place outside the route, the same dialog then shows what the new route costs. */
+@Composable private fun ChangeDialog(state: SessionUiState, change: ItemChange, offer: Offer, references: PlanUiState, onAction: (SessionAction) -> Unit) {
+    val colors = MaterialTheme.colorScheme; val route = change.route?.route
+    val name = offer.product?.name ?: "sản phẩm"; val waiting = state.busy || change.locating
+    AlertDialog(onDismissRequest = { onAction(SessionAction.CancelChange) },
+        title = { Text(if (route != null) "Đổi tuyến đi?" else change.replaces?.let { "Thay ${it.name}?" } ?: if (change.merges != null) "Tăng số lượng?" else "Thêm món?") },
+        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(name, style = MaterialTheme.typography.titleSmall)
+            Text("${references.retailers.firstOrNull { it.id == offer.retailerId }?.name ?: "Nơi mua đã chọn"} · " +
+                (offer.price?.let { planMoney(it.amount.toPlainString(), it.currency) } ?: "chưa có giá (không tính là 0 ₫)"))
+            Text(priceMeta(offer), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            change.merges?.let { Text("Món này đã có trong danh sách (${it.quantity.value} ${it.unit}). Số lượng bên dưới là tổng cần mua, tính theo giá hiện tại.") }
+            if (route == null) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Số lượng", Modifier.weight(1f))
+                IconButton({ onAction(SessionAction.ChangeQuantity(-1)) }, enabled = !waiting) { Text("−", Modifier.semantics { contentDescription = "Giảm số lượng" }, style = MaterialTheme.typography.titleLarge) }
+                Text(listOfNotNull(change.quantity.value, offer.product?.unit).joinToString(" "), style = MaterialTheme.typography.titleMedium)
+                IconButton({ onAction(SessionAction.ChangeQuantity(1)) }, enabled = !waiting) { Text("+", Modifier.semantics { contentDescription = "Tăng số lượng" }, style = MaterialTheme.typography.titleLarge) }
+            } else {
+                Text("Nơi mua này chưa có trong tuyến. Tuyến mới từ vị trí hiện tại, chỉ qua nơi còn món cần mua:")
+                Text(route.stops.joinToString("\n") { "${it.sequence}. ${it.name}" })
+                Text(routeDelta(change.route.metersDelta, change.route.secondsDelta), fontWeight = FontWeight.SemiBold)
+                Text(route.attribution.joinToString(" · "), style = MaterialTheme.typography.labelSmall)
+            }
+            if (change.proposal?.warnings?.any { it.code == "OVER_BUDGET" } == true) Text("Thay đổi này làm vượt ngân sách. Bạn vẫn có thể mua.", color = colors.error)
+            if (change.locating) Text("Nơi mua này chưa có trong tuyến. Đang lấy vị trí để tính tuyến mới…")
+            state.error?.let { Text(it, color = colors.error) }
+            if (waiting) LinearProgressIndicator(Modifier.fillMaxWidth())
+        } },
+        dismissButton = { TextButton({ onAction(SessionAction.CancelChange) }, enabled = !state.busy) { Text(if (route != null) "Giữ tuyến cũ" else "Chọn món khác") } },
+        confirmButton = { TextButton({ onAction(if (route != null) SessionAction.AcceptRoute else SessionAction.SubmitChange) }, enabled = !waiting) {
+            Text(when { route != null -> "Đổi món và tuyến"; change.proposal != null -> "Thử lại"; change.replaces != null -> "Thay món"; change.merges != null -> "Cập nhật"; else -> "Thêm món" })
+        } })
+}
+/** "Xa hơn 1,2 km · lâu hơn 5 phút" compared with what is left of the current route. */
+internal fun routeDelta(meters: Double?, seconds: Double?): String {
+    val km = Math.round(kotlin.math.abs(meters ?: 0.0) / 100) / 10.0; val minutes = Math.round(kotlin.math.abs(seconds ?: 0.0) / 60)
+    return listOfNotNull(if (km > 0) "${if (meters!! > 0) "Xa hơn" else "Gần hơn"} ${km.toString().replace('.', ',')} km" else null,
+        if (minutes > 0) "${if (seconds!! > 0) "lâu hơn" else "nhanh hơn"} $minutes phút" else null).joinToString(" · ").ifEmpty { "Gần như không đổi so với tuyến cũ" }
 }
 
 @Composable private fun SessionBudget(session: ShoppingSession) {
@@ -150,8 +212,8 @@ fun SessionContent(state: SessionUiState, references: PlanUiState, onAction: (Se
                     color = if (removed) colors.error else colors.primary)
             }
             when (item.status) {
-                "PENDING" -> IconButton({ onAction(SessionAction.Outcome(item.id, "REMOVED_BY_USER")) }, enabled = !busy) {
-                    Text("✕", Modifier.semantics { contentDescription = "Bỏ ${item.name} khỏi lần mua này" }, style = MaterialTheme.typography.titleMedium, color = colors.error)
+                "PENDING" -> IconButton({ onAction(SessionAction.AskRemove(item.id)) }, enabled = !busy) {
+                    Text("✕", Modifier.semantics { contentDescription = "Bỏ hoặc thay ${item.name}" }, style = MaterialTheme.typography.titleMedium, color = colors.error)
                 }
                 "REMOVED_BY_USER" -> TextButton({ onAction(SessionAction.Outcome(item.id, "PENDING")) }, enabled = !busy) { Text("Khôi phục") }
             }
@@ -279,8 +341,9 @@ private fun itemLine(item: SessionItem) = item.price?.let { "${item.quantity.val
 private fun outcomeLabel(status: String) = when (status) {
     "PURCHASED" -> "Đã mua"; "REMOVED_BY_USER" -> "Đã bỏ"; "SKIPPED_AT_COMPLETION" -> "Bỏ qua khi hoàn tất"; "REPLACED" -> "Đã thay thế"; else -> "Chưa mua"
 }
-private fun historyCounts(history: ShoppingHistory): String {
+internal fun historyCounts(history: ShoppingHistory): String {
+    val wanted = history.items.count { it.status != "REPLACED" }
     val bought = history.items.count { it.status == "PURCHASED" }
-    return "$bought/${history.items.size} món đã mua" + (history.items.size - bought).let { if (it > 0) " · $it món không mua" else "" }
+    return "$bought/$wanted món đã mua" + (wanted - bought).let { if (it > 0) " · $it món không mua" else "" }
 }
 internal fun sessionTime(timestamp: String): String = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm").withZone(ZoneId.systemDefault()).format(Instant.parse(timestamp))

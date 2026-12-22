@@ -78,6 +78,14 @@ class TemplateReuseTest {
         assertNull(c.state.value.reuse); assertNull(c.state.value.template); assertTrue("the filled Plan opens on its list", c.state.value.listOpen)
         assertEquals(PlanState.BUILDING_LIST, c.list.state.value.view?.plan?.status)
     }
+    @Test fun equivalentMatchesWaitForTheUsersChoice() = runTest {
+        val matches = listOf(ReuseMatch("milk", "EQUIVALENT", listOf(offer("o-near", "r1", "20000"))), ReuseMatch("herb", "MISSING", emptyList()))
+        val g = Gateway(ArrayDeque(listOf(run("SUCCEEDED").copy(matches = matches)))); val c = fill(g)
+        c.onAction(PlanAction.Continue); settle()
+        assertTrue("an equivalent is never preselected", c.state.value.reuse!!.chosen.isEmpty())
+        c.onAction(PlanAction.ToggleMatch("milk")); assertEquals(mapOf("milk" to "o-near"), c.state.value.reuse!!.chosen)
+        c.onAction(PlanAction.AcceptMatches); settle(); assertEquals(1, g.accepts.single().getJSONArray("matches").length())
+    }
     @Test fun failedCatalogAndChangedPricesAreNotHiddenAndSaveRetriesTheSameKey() = runTest {
         val failedRun = run("FAILED").copy(error = "Chưa tải được sản phẩm của nơi mua.")
         val g = Gateway(ArrayDeque(listOf(run("RUNNING"), failedRun))); val c = fill(g)

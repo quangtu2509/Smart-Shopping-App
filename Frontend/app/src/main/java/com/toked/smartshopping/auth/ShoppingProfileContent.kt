@@ -16,6 +16,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
+import com.toked.smartshopping.shopping.matchesSearch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -141,7 +142,7 @@ private fun ReferenceChoices(title: String, kind: String, references: List<Profi
     if (entries.isEmpty()) Text("Chưa có dữ liệu ${title.lowercase()}. Bạn có thể lưu các tùy chọn khác và bổ sung sau.", color = MaterialTheme.colorScheme.onSurfaceVariant)
     else {
         OutlinedTextField(query, { query = it }, label = { Text("Tìm ${title.lowercase()}") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        val visible = entries.filter { it.name.contains(query, ignoreCase = true) && (it.status == "ACTIVE" || it.id in preferred || it.id in avoided) }
+        val visible = entries.filter { it.name.matchesSearch(query) && (it.status == "ACTIVE" || it.id in preferred || it.id in avoided) }
         if (visible.isEmpty()) Text("Không có lựa chọn phù hợp.")
         for (entry in visible) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {

@@ -188,14 +188,15 @@ private fun StoreStep(state: PlanUiState, onAction: (PlanAction) -> Unit) {
     Intro("Bạn muốn mua ở đâu?", "Chọn 1–${state.maxStores ?: 3} chuỗi cửa hàng. Chọn chi nhánh cụ thể là tùy chọn.")
     PlanSummary(state, onEdit = { onAction(PlanAction.Back) })
     SearchField(state.retailerQuery, "Tìm chuỗi cửa hàng", !state.frozen) { onAction(PlanAction.RetailerQuery(it)) }
-    ReferenceStatus(state, onAction)
     Text("Chuỗi cửa hàng", style = MaterialTheme.typography.titleMedium)
     state.maxStores?.let { max -> if (state.draft.selections.size >= max && state.errors["selections"] == null)
         PlanNotice("Đã đạt tối đa $max nơi mua — bỏ chọn một nơi để đổi.") }
-    val choices = state.retailers.filter { (it.status == "ACTIVE" || state.draft.selections.any { s -> s.retailerId == it.id }) && it.name.contains(state.retailerQuery.trim(), ignoreCase = true) }
+    val choices = state.retailers.filter { (it.status == "ACTIVE" || state.draft.selections.any { s -> s.retailerId == it.id }) && it.name.matchesSearch(state.retailerQuery) }
     if (!state.referencesLoading && state.referenceError == null && choices.isEmpty()) PlanNotice(if (state.retailerQuery.isBlank())
         "Chưa có chuỗi cửa hàng khả dụng. Hãy thử tải lại sau." else "Không tìm thấy chuỗi phù hợp. Thử tên khác.")
     for (retailer in choices) RetailerCard(state, retailer, onAction)
+    // Below the choices: branches load after them, and a row disappearing above would move a card from under the finger.
+    ReferenceStatus(state, onAction)
     val own = state.branches.filter { it.private }
     if (own.isNotEmpty()) {
         Text("Cửa hàng của bạn", style = MaterialTheme.typography.titleMedium)
@@ -291,7 +292,6 @@ private fun CategoryStep(state: PlanUiState, onAction: (PlanAction) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Intro("Bạn muốn mua gì?", "Chọn một hoặc nhiều nhóm hàng. Bạn chỉ thấy sản phẩm thuộc các nhóm đã chọn.")
     PlanSummary(state, onEdit = { onAction(PlanAction.Back) }, includePlaces = true)
-    ReferenceStatus(state, onAction)
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("Nhóm hàng", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
         PlanPill("${state.draft.categoryIds.size} đã chọn")
@@ -303,7 +303,7 @@ private fun CategoryStep(state: PlanUiState, onAction: (PlanAction) -> Unit) {
         category.id in state.draft.categoryIds || (category.status == "ACTIVE" && (category.retailerIds.isEmpty() || category.retailerIds.any { it in selectedRetailers }))
     }
     SearchField(categoryQuery, "Tìm nhóm hàng", !state.frozen) { categoryQuery = it }
-    val matching = availableCategories.filter { categoryQuery.isBlank() || it.name.contains(categoryQuery.trim(), ignoreCase = true) }
+    val matching = availableCategories.filter { it.name.matchesSearch(categoryQuery) }
     if (matching.isEmpty() && !state.referencesLoading && state.referenceError == null) PlanNotice(if (categoryQuery.isBlank())
         "Chưa có nhóm hàng khả dụng. Hãy thử tải lại, lựa chọn của bạn vẫn được giữ." else "Không có nhóm hàng phù hợp. Thử từ khóa khác.")
     // Each provider category belongs to one retailer, so grouping by the chosen places avoids look-alike duplicates.
@@ -340,6 +340,7 @@ private fun CategoryStep(state: PlanUiState, onAction: (PlanAction) -> Unit) {
             }
         }
     }
+    ReferenceStatus(state, onAction)
     PlanNotice("Sản phẩm được lấy từ ${state.draft.selections.size} nơi mua đã chọn. Món chưa có giá sẽ ghi rõ \"Thiếu giá\", không tính là 0 ₫. Hệ thống không tự thêm món vào kế hoạch.")
 }
 
@@ -365,7 +366,7 @@ private fun PlanDetail(state: PlanUiState) {
     PlanNotice("Kế hoạch đã được lưu. Mở danh mục để xem sản phẩm theo nơi mua và nhóm hàng đã chọn.")
 }
 
-/** TEMPLATE-02 review: exact matches are preselected; missing needs are listed, never priced or auto-replaced. */
+/** TEMPLATE-02 review: exact matches are preselected, equivalents wait for the User, missing needs are listed and never priced. */
 @Composable
 private fun ColumnScope.ReuseReview(state: PlanUiState, reuse: ReuseState, onAction: (PlanAction) -> Unit) {
     val colors = MaterialTheme.colorScheme
@@ -377,10 +378,16 @@ private fun ColumnScope.ReuseReview(state: PlanUiState, reuse: ReuseState, onAct
     reuse.error?.let { PlanNotice(it, error = true) }
     if (reuse.run.status != "SUCCEEDED") return
     val byItem = reuse.run.matches.associateBy { it.templateItemId }
-    val exact = reuse.run.items.filter { byItem[it.id]?.let { m -> m.type == "EXACT" && m.candidates.isNotEmpty() } == true }
-    val missing = reuse.run.items - exact.toSet()
-    if (exact.isNotEmpty()) Text("Tìm thấy ${exact.size} món (${reuse.chosen.size} đã chọn)", style = MaterialTheme.typography.titleMedium)
-    exact.forEach { item ->
+    val found = reuse.run.items.filter { byItem[it.id]?.candidates?.isNotEmpty() == true }.sortedBy { byItem.getValue(it.id).type != "EXACT" }
+    val firstEquivalent = found.firstOrNull { byItem.getValue(it.id).type != "EXACT" }
+    val missing = reuse.run.items - found.toSet()
+    if (found.isNotEmpty()) Text("Tìm thấy ${found.size} món (${reuse.chosen.size} đã chọn)", style = MaterialTheme.typography.titleMedium)
+    found.forEach { item ->
+        if (item == firstEquivalent) {
+            Text("Tương đương, cần bạn xác nhận", style = MaterialTheme.typography.titleMedium)
+            PlanNotice("Tên giống món trong mẫu nhưng là sản phẩm của nơi khác, có thể khác khối lượng. Chỉ món bạn chọn mới được thêm.")
+        }
+        val equivalent = byItem.getValue(item.id).type != "EXACT"
         val candidates = byItem.getValue(item.id).candidates
         val chosen = candidates.firstOrNull { it.ref.id == reuse.chosen[item.id] }
         Surface(shape = RoundedCornerShape(12.dp), color = colors.surfaceContainerLowest, border = BorderStroke(1.dp, colors.outlineVariant)) {
@@ -391,6 +398,7 @@ private fun ColumnScope.ReuseReview(state: PlanUiState, reuse: ReuseState, onAct
                     Column(Modifier.weight(1f)) {
                         Text(item.name, style = MaterialTheme.typography.titleSmall)
                         Text("${item.quantity.value} ${item.unit} · ${priorityLabel(item.priority)}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                        if (equivalent) Text("Thay bằng: ${(chosen ?: candidates.first()).product?.name ?: "sản phẩm tương đương"}", style = MaterialTheme.typography.bodySmall)
                     }
                     val price = (chosen ?: candidates.first()).price
                     Text(price?.let { planMoney(it.amount.toPlainString(), it.currency) } ?: "Chưa có giá", style = MaterialTheme.typography.titleSmall,
@@ -400,7 +408,7 @@ private fun ColumnScope.ReuseReview(state: PlanUiState, reuse: ReuseState, onAct
                 if (candidates.size > 1) FlowRow(Modifier.padding(start = 48.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     candidates.forEach { offer ->
                         FilterChip(offer.ref.id == reuse.chosen[item.id], { onAction(PlanAction.ChooseOffer(item.id, offer.ref.id)) }, enabled = !reuse.accepting,
-                            label = { Text((state.retailers.firstOrNull { it.id == offer.retailerId }?.name ?: "Nơi mua") + " · " +
+                            label = { Text((state.retailers.firstOrNull { it.id == offer.retailerId }?.name ?: "Nơi mua") + " · " + (if (equivalent) "${offer.product?.name} · " else "") +
                                 (offer.price?.let { planMoney(it.amount.toPlainString(), it.currency) } ?: "chưa có giá")) })
                     }
                 }
@@ -409,7 +417,7 @@ private fun ColumnScope.ReuseReview(state: PlanUiState, reuse: ReuseState, onAct
     }
     if (missing.isNotEmpty()) {
         Text("Chưa tìm thấy ${missing.size} món", style = MaterialTheme.typography.titleMedium)
-        PlanNotice("Các món này không có ở nơi mua hoặc nhóm hàng đã chọn (hoặc là món tự ghi). Ứng dụng không tự thay bằng sản phẩm khác; bạn có thể tìm trong danh mục sau khi thêm: " +
+        PlanNotice("Các món này không có ở nơi mua hoặc nhóm hàng đã chọn (hoặc là món tự ghi). Bạn có thể tìm trong danh mục sau khi thêm: " +
             missing.joinToString { "${it.name} ×${it.quantity.value}" })
     }
 }

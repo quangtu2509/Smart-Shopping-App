@@ -46,6 +46,15 @@ ID ổn định theo namespace website/provider ID, không tự ghép theo tên 
 
 Chỉ nhận VND và số tiền nguyên không âm, đọc BigDecimal không qua Double. Zero thực sự khác thiếu giá. Thiếu source/observed_at, giá lẻ không hợp lệ hoặc nhiều phương án/biến thể chưa xác minh thì price=null có warning; không lấy giá thấp nhất tùy tiện. Timestamp nhận Unix seconds trong khoảng hợp lệ, không đoán milliseconds. Provider stale hoặc observation hơn 24 giờ được nhãn STALE, thiếu metadata là UNKNOWN. Stock UNKNOWN, scope RETAILER; khi chọn chi nhánh vẫn ghi “chưa xác nhận riêng tại chi nhánh”. Không suy unit_price, loyalty/combo discount hoặc tồn kho. PRICE-01 còn policy/validation sâu hơn; Compare/Store-private CRUD/List nằm ở task sau. API-STORE-04/SC-17 sẽ dùng lại Product Service khi triển khai STORE-02, không mở endpoint private store giả.
 
+## So sánh giá (PRICE-01, COMPARE-01, 22/12/2026)
+
+API-COMPARE-01: GET `/plans/{plan_id}/product-comparisons`; q/category_id/limit/cursor. Chỉ trả nhóm có từ hai retailer của Plan.
+
+- Ghép khi các từ trong tên giống hệt nhau sau khi bỏ dấu, hoa/thường và khối lượng (`shopping_match_key`, cột sinh `shopping_products.match_key`, V16; dữ liệu cũ có khóa ngay, không cần SyncCatalog lại). Kết quả luôn là EQUIVALENT và cần người dùng xác nhận.
+- `unit_price` theo kg hoặc lít khi tên có một khối lượng rõ ràng. Lốc nhiều gói không có `unit_price` và nhóm đó không có `cheapest_offer_id`.
+- `freshness` EXPIRED được tính lúc đọc khi `observed_at` quá 7 ngày. Giá đó xếp cuối khi sắp theo giá và không được chọn "rẻ nhất", nhưng vẫn thêm được.
+- Lọc category giữ nhóm nếu có ít nhất một sản phẩm thuộc category đó, vì category của mỗi chuỗi là riêng.
+
 ## Kiểm chứng
 
 Backend CatalogServiceTest dùng PG55432/provider giả cho normalize/context/owner/cursor/null sorting, cache/refresh/replay/Retry-After, concurrency thay Budget trong lúc network và giữ snapshot. CatalogPostmanTest chạy [collection](postman/catalog01.postman_collection.json) qua Netty/PG tạm: 14 requests/36 assertions. Fixture/tokens không vào app production; environment Newman tạm được xóa.

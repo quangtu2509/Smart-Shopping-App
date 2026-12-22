@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.update
 import java.util.UUID
 
 enum class PlanStep { CLOSED, BUDGET, STORES, CATEGORIES, DETAIL }
-/** TEMPLATE-02 review: `chosen` maps template item -> offer id the User will accept; MISSING needs are never chosen. */
+/** TEMPLATE-02 review: `chosen` maps template item -> offer id the User will accept; EQUIVALENT waits for a tap and MISSING is never chosen. */
 data class ReuseState(val run: ReuseRun, val chosen: Map<String, String> = emptyMap(), val polling: Boolean = false,
     val accepting: Boolean = false, val error: String? = null)
 data class PlanUiState(
@@ -151,7 +151,7 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
                 mutable.update { PlanUiState(step = PlanStep.BUDGET, plans = it.plans, nextCursor = it.nextCursor, template = action.template) }
                 loadReferences()
             }
-            is PlanAction.ToggleMatch -> reuseEdit { r -> val match = r.run.matches.firstOrNull { it.templateItemId == action.templateItemId && it.type == "EXACT" && it.candidates.isNotEmpty() }
+            is PlanAction.ToggleMatch -> reuseEdit { r -> val match = r.run.matches.firstOrNull { it.templateItemId == action.templateItemId && it.candidates.isNotEmpty() }
                 if (match == null) r else r.copy(chosen = if (action.templateItemId in r.chosen) r.chosen - action.templateItemId
                     else r.chosen + (action.templateItemId to match.candidates.first().ref.id)) }
             is PlanAction.ChooseOffer -> reuseEdit { r -> if (r.run.matches.any { m -> m.templateItemId == action.templateItemId && m.candidates.any { it.ref.id == action.offerId } })
@@ -209,7 +209,7 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
         if (state.value.saving) return
         catalog.close(); list.close(); session.close()
         referenceJob?.cancel(); formJob?.cancel(); retryJob?.cancel()
-        mutable.update { PlanUiState(plans = it.plans, nextCursor = it.nextCursor) }
+        mutable.update { PlanUiState(plans = it.plans, nextCursor = it.nextCursor, retailers = it.retailers, categories = it.categories) }
         loadPlans(); session.loadHome()
     }
     private fun next() {
@@ -242,7 +242,11 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
                     } while (cursor != null)
                     return result.distinctBy { it.id }
                 }
-                val retailers = all("retailers"); val categories = all("categories")
+                // Names show as soon as they arrive: every screen labels its prices with them, and branches take longest.
+                val retailers = all("retailers"); currentCoroutineContext().ensureActive()
+                mutable.update { it.copy(retailers = retailers, maxStores = if (it.editing || it.step == PlanStep.DETAIL) it.saved?.plan?.maxStores ?: limit else limit) }
+                val categories = all("categories"); currentCoroutineContext().ensureActive()
+                mutable.update { it.copy(categories = categories) }
                 val branches = mutableListOf<PlanStore>(); val seen = mutableSetOf<String>()
                 var cursor: String? = null
                 do {
@@ -253,9 +257,7 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
                 } while (cursor != null)
                 currentCoroutineContext().ensureActive()
                 val stores = branches.distinctBy { it.id }
-                mutable.update { it.copy(referencesLoading = false, retailers = retailers, categories = categories,
-                    branches = stores, stores = it.stores + stores.associateBy { b -> b.id },
-                    maxStores = if (it.editing || it.step == PlanStep.DETAIL) it.saved?.plan?.maxStores ?: limit else limit) }
+                mutable.update { it.copy(referencesLoading = false, branches = stores, stores = it.stores + stores.associateBy { b -> b.id }) }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { if (!ended(failure)) mutable.update { it.copy(referencesLoading = false, referenceError = "Chưa tải được nơi mua hoặc nhóm hàng. Kiểm tra kết nối và thử lại.") } }
         }
@@ -374,7 +376,7 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
             if (run.status !in setOf("QUEUED", "RUNNING")) run = gateway.reuseRun(run.planId, run.id)
             repeat(80) { if (run.status in setOf("QUEUED", "RUNNING")) { delay(1500); run = gateway.reuseRun(run.planId, run.id) } }
             val view = gateway.plan(run.planId); currentCoroutineContext().ensureActive()
-            // Exact matches are preselected with the cheapest known price; the User can untick or pick another place.
+            // Only exact matches are preselected, with the cheapest known price; the User can untick or pick another place.
             val chosen = run.matches.filter { it.type == "EXACT" && it.candidates.isNotEmpty() }.associate { it.templateItemId to it.candidates.first().ref.id }
             mutable.update { it.copy(saved = view, draft = PlanDraft.from(view.plan), reuse = ReuseState(run, chosen, error = when (run.status) {
                 "SUCCEEDED" -> null

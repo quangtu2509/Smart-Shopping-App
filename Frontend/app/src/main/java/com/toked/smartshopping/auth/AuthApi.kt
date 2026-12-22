@@ -56,6 +56,7 @@ interface AuthGateway {
     suspend fun plans(accessToken: String, cursor: String?): PlanPage = throw AuthFailure.Unconfigured()
     suspend fun plan(accessToken: String, id: String): ShoppingPlanView = throw AuthFailure.Unconfigured()
     suspend fun catalog(accessToken: String, planId: String, filter: CatalogFilter, cursor: String?): CatalogPage = throw AuthFailure.Unconfigured()
+    suspend fun comparisons(accessToken: String, planId: String, filter: CatalogFilter, cursor: String?): ComparisonPage = throw AuthFailure.Unconfigured()
     suspend fun refreshCatalog(accessToken: String, planId: String, intent: CatalogRefreshIntent): ShoppingPlan = throw AuthFailure.Unconfigured()
     suspend fun productDetail(accessToken: String, planId: String, productId: String): CatalogDetail = throw AuthFailure.Unconfigured()
     suspend fun savePlan(accessToken: String, mutation: PlanMutation): ShoppingPlanView = throw AuthFailure.Unconfigured()
@@ -70,6 +71,9 @@ interface AuthGateway {
     suspend fun session(accessToken: String, id: String): ShoppingSession = throw AuthFailure.Unconfigured()
     suspend fun sessionOutcome(accessToken: String, sessionId: String, itemId: String, mutation: PlanMutation): ShoppingSession = throw AuthFailure.Unconfigured()
     suspend fun completeSession(accessToken: String, sessionId: String, mutation: PlanMutation): ShoppingHistory = throw AuthFailure.Unconfigured()
+    suspend fun proposeItem(accessToken: String, sessionId: String, mutation: PlanMutation): ItemProposal = throw AuthFailure.Unconfigured()
+    suspend fun proposeRoute(accessToken: String, sessionId: String, mutation: PlanMutation): RouteProposal = throw AuthFailure.Unconfigured()
+    suspend fun confirmItem(accessToken: String, sessionId: String, proposalId: String, mutation: PlanMutation): ShoppingSession = throw AuthFailure.Unconfigured()
     suspend fun histories(accessToken: String, cursor: String?): HistoryPage = throw AuthFailure.Unconfigured()
     suspend fun saveTemplate(accessToken: String, mutation: PlanMutation): ShoppingTemplate = throw AuthFailure.Unconfigured()
     suspend fun templates(accessToken: String, cursor: String?): TemplatePage = throw AuthFailure.Unconfigured()
@@ -226,12 +230,12 @@ class AuthApi(baseUrl: String, allowLocalHttp: Boolean = false) : AuthGateway {
 
     override suspend fun planReferences(accessToken: String, kind: String, cursor: String?): PlanReferencePage {
         require(kind in setOf("retailers", "categories", "brands"))
-        return PlanDecoders.references(request(kind, accessToken = accessToken, query = mapOf("limit" to "20", "cursor" to cursor)))
+        return PlanDecoders.references(request(kind, accessToken = accessToken, query = mapOf("limit" to "100", "cursor" to cursor)))
     }
     override suspend fun planStores(accessToken: String, retailerId: String?, query: String, cursor: String?): PlanStorePage =
         // No bbox: this is the branch picker list, which must include branches without coordinates.
         PlanDecoders.stores(request("map/stores", accessToken = accessToken, query = mapOf(
-            "retailer_ids" to retailerId, "q" to query.takeIf { it.isNotBlank() }, "cursor" to cursor, "limit" to "20")))
+            "retailer_ids" to retailerId, "q" to query.takeIf { it.isNotBlank() }, "cursor" to cursor, "limit" to "100")))
     override suspend fun planStore(accessToken: String, id: String): PlanStore =
         PlanDecoders.store(request("stores", accessToken = accessToken, segment = id))
     override suspend fun plans(accessToken: String, cursor: String?): PlanPage =
@@ -271,6 +275,12 @@ class AuthApi(baseUrl: String, allowLocalHttp: Boolean = false) : AuthGateway {
         request("shopping-sessions", "PATCH", mutation.body, accessToken, segments = listOf(sessionId, "items", itemId, "outcome"), idempotencyKey = mutation.key))
     override suspend fun completeSession(accessToken: String, sessionId: String, mutation: PlanMutation): ShoppingHistory = PlanDecoders.completion(
         request("shopping-sessions", "POST", mutation.body, accessToken, segments = listOf(sessionId, "complete"), idempotencyKey = mutation.key))
+    override suspend fun proposeItem(accessToken: String, sessionId: String, mutation: PlanMutation): ItemProposal = PlanDecoders.itemProposal(
+        request("shopping-sessions", "POST", mutation.body, accessToken, expected = 201, segments = listOf(sessionId, "item-change-proposals"), idempotencyKey = mutation.key))
+    override suspend fun proposeRoute(accessToken: String, sessionId: String, mutation: PlanMutation): RouteProposal = PlanDecoders.routeProposal(
+        request("shopping-sessions", "POST", mutation.body, accessToken, expected = 202, segments = listOf(sessionId, "route-update-proposals"), idempotencyKey = mutation.key))
+    override suspend fun confirmItem(accessToken: String, sessionId: String, proposalId: String, mutation: PlanMutation): ShoppingSession = PlanDecoders.session(
+        request("shopping-sessions", "POST", mutation.body, accessToken, segments = listOf(sessionId, "item-change-proposals", proposalId, "confirm"), idempotencyKey = mutation.key))
     // shortcut: API-HISTORY-01 returns full snapshots, so pages stay small; add a summary projection when histories grow long.
     override suspend fun histories(accessToken: String, cursor: String?): HistoryPage =
         PlanDecoders.histories(request("histories", accessToken = accessToken, query = mapOf("limit" to "10", "cursor" to cursor)))
@@ -297,6 +307,9 @@ class AuthApi(baseUrl: String, allowLocalHttp: Boolean = false) : AuthGateway {
     override suspend fun catalog(accessToken: String, planId: String, filter: CatalogFilter, cursor: String?): CatalogPage = CatalogDecoders.page(
         request("plans",accessToken=accessToken,segments=listOf(planId,"catalog"),query=mapOf("retailer_id" to filter.retailer,"category_id" to filter.category,
             "brand_id" to filter.brand,"q" to filter.query.takeIf { it.isNotBlank() },"sort" to filter.sort,"limit" to "20","cursor" to cursor)))
+    override suspend fun comparisons(accessToken: String, planId: String, filter: CatalogFilter, cursor: String?): ComparisonPage = PlanDecoders.comparisons(
+        request("plans",accessToken=accessToken,segments=listOf(planId,"product-comparisons"),query=mapOf("category_id" to filter.category,
+            "q" to filter.query.takeIf { it.isNotBlank() },"limit" to "20","cursor" to cursor)))
     override suspend fun refreshCatalog(accessToken: String, planId: String, intent: CatalogRefreshIntent): ShoppingPlan = CatalogDecoders.refreshed(
         request("plans","POST",intent.body,accessToken,expected=202,segments=listOf(planId,"catalog-refresh"),idempotencyKey=intent.key))
     override suspend fun productDetail(accessToken: String, planId: String, productId: String): CatalogDetail = CatalogDecoders.detail(

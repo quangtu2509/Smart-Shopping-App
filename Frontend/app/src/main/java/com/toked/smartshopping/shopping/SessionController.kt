@@ -12,10 +12,19 @@ import java.util.UUID
 /** "Lưu thành mẫu" dialog. `key` changes with the name so a retry of the same name stays idempotent. */
 data class TemplateDraft(val name: String, val planId: String? = null, val historyId: String? = null, val key: String = UUID.randomUUID().toString(),
     val saving: Boolean = false, val saved: Boolean = false, val error: String? = null)
+/** SESSION-03: pick an offer, confirm its quantity, then review the new route when the place is not on the current one. */
+data class ItemChange(val replaces: SessionItem? = null, val offer: Offer? = null, val quantity: Quantity = Quantity.parse("1"),
+    val proposal: ItemProposal? = null, val locating: Boolean = false, val route: RouteProposal? = null,
+    /** Added product that is already waiting: `quantity` is then the new total. Session snapshots never change, so it is sent as a replacement. */
+    val merges: SessionItem? = null) {
+    val old get() = replaces ?: merges
+}
 data class SessionUiState(
     /** Full-screen flow: checklist while `session` is set, the completed History while `history` is set. */
     val open: Boolean = false, val session: ShoppingSession? = null, val history: ShoppingHistory? = null,
     val busy: Boolean = false, val confirmComplete: Boolean = false, val error: String? = null,
+    /** Item whose ✕ was tapped: remove it or look for a replacement; closing the question changes nothing. */
+    val askRemove: SessionItem? = null, val change: ItemChange? = null,
     val histories: List<ShoppingHistory> = emptyList(), val historyCursor: String? = null,
     val templates: List<ShoppingTemplate> = emptyList(), val templateCursor: String? = null,
     val loading: Boolean = false, val loadError: String? = null,
@@ -23,6 +32,16 @@ data class SessionUiState(
 )
 sealed interface SessionAction {
     data class Outcome(val itemId: String, val status: String) : SessionAction
+    data class AskRemove(val itemId: String) : SessionAction
+    data object CancelRemove : SessionAction
+    /** Opens the product picker; null adds a new item. */
+    data class StartChange(val replacesId: String? = null) : SessionAction
+    data class ChangeQuantity(val steps: Int) : SessionAction
+    data object SubmitChange : SessionAction
+    data class Located(val point: GeoPoint?) : SessionAction
+    data object AcceptRoute : SessionAction
+    /** One level back: the open question first, then the picker. */
+    data object CancelChange : SessionAction
     data object AskComplete : SessionAction
     data object ConfirmComplete : SessionAction
     data object CancelComplete : SessionAction
@@ -49,17 +68,26 @@ class SessionController(private val gateway: PlanGateway, private val scope: Cor
     private val onClosed: () -> Unit, private val onSessionEnded: () -> Unit) {
     private val mutable = MutableStateFlow(SessionUiState())
     val state = mutable.asStateFlow()
+    /** The Plan's catalog while shopping; a chosen offer comes back here instead of going into the finalized list. */
+    val picker = CatalogController(gateway, scope, {}, { clear(); onSessionEnded() }) { offer ->
+        mutable.update { s ->
+            val step = offer.product?.quantityStep ?: Quantity.parse("1")
+            val merges = if (s.change?.replaces != null) null else s.session?.items?.firstOrNull { it.status == "PENDING" && it.productId != null && it.productId == offer.product?.id }
+            s.copy(error = null, change = s.change?.copy(offer = offer, merges = merges, proposal = null, route = null, quantity = merges?.let { Quantity.parse((it.quantity.decimal() + step.decimal()).toPlainString()) }
+                ?: s.change.replaces?.takeIf { it.unit == offer.product?.unit && fits(it.quantity, offer) }?.quantity ?: step))
+        }
+    }
     private var job: Job? = null
     private var homeJob: Job? = null
     private var templateJob: Job? = null
     /** Kept for Retry so an unconfirmed start is resent with the same key. */
     private var start: Pair<String, PlanMutation>? = null
 
-    fun clear() { job?.cancel(); homeJob?.cancel(); templateJob?.cancel(); start = null; mutable.value = SessionUiState() }
+    fun clear() { job?.cancel(); homeJob?.cancel(); templateJob?.cancel(); picker.clear(); start = null; mutable.value = SessionUiState() }
     /** Leaves the full-screen flow; the Home lists stay. */
     fun close() {
-        job?.cancel(); start = null
-        mutable.update { it.copy(open = false, session = null, history = null, busy = false, confirmComplete = false, error = null) }
+        job?.cancel(); picker.clear(); start = null
+        mutable.update { it.copy(open = false, session = null, history = null, busy = false, confirmComplete = false, error = null, askRemove = null, change = null) }
     }
     /** `routeId` is a READY route from ROUTE-01; without it the checklist starts with no route. */
     fun start(view: ShoppingPlanView, routeId: String? = null) {
@@ -77,7 +105,22 @@ class SessionController(private val gateway: PlanGateway, private val scope: Cor
     }
     fun onAction(action: SessionAction) {
         when (action) {
-            is SessionAction.Outcome -> outcome(action.itemId, action.status)
+            is SessionAction.Outcome -> { mutable.update { it.copy(askRemove = null) }; outcome(action.itemId, action.status) }
+            is SessionAction.AskRemove -> if (!state.value.busy) mutable.update { s -> s.copy(askRemove = s.session?.items?.firstOrNull { it.id == action.itemId && it.status == "PENDING" }) }
+            SessionAction.CancelRemove -> mutable.update { it.copy(askRemove = null) }
+            is SessionAction.StartChange -> startChange(action.replacesId)
+            is SessionAction.ChangeQuantity -> mutable.update { s -> s.copy(change = s.change?.takeIf { !s.busy && it.offer != null }?.let { c ->
+                val next = c.quantity.decimal() + (c.offer?.product?.quantityStep?.decimal() ?: java.math.BigDecimal.ONE) * action.steps.toBigDecimal()
+                if (next.signum() > 0) c.copy(quantity = Quantity.parse(next.toPlainString()), proposal = null, route = null, locating = false) else c
+            } ?: s.change) }
+            SessionAction.SubmitChange -> submitChange()
+            is SessionAction.Located -> proposeRoute(action.point)
+            SessionAction.AcceptRoute -> state.value.change?.let { c -> if (c.proposal != null && c.route?.route != null) work { confirm(c.proposal, c.route.id) } }
+            SessionAction.CancelChange -> if (!state.value.busy) {
+                val back = state.value.change?.takeIf { it.offer != null }
+                if (back == null) picker.clear()
+                mutable.update { it.copy(error = null, change = back?.let { c -> ItemChange(c.replaces) }) }
+            }
             SessionAction.AskComplete -> if (!state.value.busy && state.value.session != null) mutable.update { it.copy(confirmComplete = true) }
             SessionAction.CancelComplete -> mutable.update { it.copy(confirmComplete = false) }
             SessionAction.ConfirmComplete -> complete()
@@ -118,6 +161,53 @@ class SessionController(private val gateway: PlanGateway, private val scope: Cor
         val body = JSONObject().put("expected_version", session.version).put("status", status).toString()
         work { gateway.sessionOutcome(session.id, itemId, PlanMutation(UUID.randomUUID().toString(), body)).also { next -> mutable.update { it.copy(busy = false, session = next) } } }
     }
+    private fun fits(quantity: Quantity, offer: Offer) = quantity.decimal().remainder(offer.product?.quantityStep?.decimal() ?: java.math.BigDecimal.ONE).signum() == 0
+    private fun startChange(replacesId: String?) {
+        val session = state.value.session ?: return
+        val old = replacesId?.let { id -> session.items.firstOrNull { it.id == id && it.status == "PENDING" } ?: return }
+        mutable.update { it.copy(askRemove = null) }
+        work {
+            val view = gateway.plan(session.planId); currentCoroutineContext().ensureActive()
+            // UC-26: a replacement starts from the old item's category and place; the User can widen both.
+            picker.open(view, CatalogFilter(retailer = old?.retailerId?.takeIf { id -> view.plan.selections.any { it.retailerId == id } },
+                category = old?.categoryId?.takeIf { it in view.plan.categoryIds }))
+            mutable.update { it.copy(busy = false, change = ItemChange(old)) }
+        }
+    }
+    private fun submitChange() {
+        val session = state.value.session ?: return; val change = state.value.change ?: return; val offer = change.offer ?: return
+        if (change.locating) return
+        work {
+            // Resending an unconfirmed change reuses its proposal, so a lost answer never adds the item twice.
+            val proposal = change.proposal ?: gateway.proposeItem(session.id, PlanMutation(UUID.randomUUID().toString(), JSONObject().put("expected_version", session.version)
+                .put("kind", if (change.old == null) "ADD" else "REPLACE").apply { change.old?.let { put("item_id", it.id) } }
+                .put("offer_ref", JSONObject().put("kind", offer.ref.kind).put("id", offer.ref.id)).put("expected_offer_version", offer.version)
+                .put("quantity", change.quantity.value).toString()))
+            currentCoroutineContext().ensureActive()
+            mutable.update { it.copy(change = change.copy(proposal = proposal, route = null, locating = proposal.routeRequired)) }
+            if (proposal.routeRequired) mutable.update { it.copy(busy = false) } else confirm(proposal, null)
+        }
+    }
+    private fun proposeRoute(point: GeoPoint?) {
+        val session = state.value.session ?: return; val change = state.value.change?.takeIf { it.locating } ?: return; val proposal = change.proposal ?: return
+        mutable.update { it.copy(change = change.copy(locating = false),
+            error = if (point == null) "Chưa lấy được vị trí hiện tại nên chưa tính được tuyến mới. Bật vị trí rồi thử lại, hoặc chọn món ở nơi đã có trong tuyến." else null) }
+        if (point == null) return
+        work {
+            val route = gateway.proposeRoute(session.id, PlanMutation(UUID.randomUUID().toString(), JSONObject().put("expected_version", session.version)
+                .put("item_change_proposal_id", proposal.id).put("start_location", JSONObject().put("latitude", point.latitude).put("longitude", point.longitude)).toString()))
+            currentCoroutineContext().ensureActive()
+            mutable.update { it.copy(busy = false, error = route.error, change = it.change?.copy(route = route)) }
+        }
+    }
+    /** API-SESSION-06: item and route change together. The proposal ID is the key, so a retry replays the first answer. */
+    private suspend fun confirm(proposal: ItemProposal, routeId: String?) {
+        val session = state.value.session ?: return
+        val body = JSONObject().put("expected_version", proposal.inputVersion).put("accept_route_change", routeId != null).apply { if (routeId != null) put("route_proposal_id", routeId) }
+        val next = gateway.confirmItem(session.id, proposal.id, PlanMutation(proposal.id, body.toString())); currentCoroutineContext().ensureActive()
+        picker.clear()
+        mutable.update { it.copy(busy = false, session = next, change = null) }
+    }
     private fun complete() {
         val session = state.value.session ?: return
         if (!state.value.confirmComplete) return
@@ -133,12 +223,23 @@ class SessionController(private val gateway: PlanGateway, private val scope: Cor
     private suspend fun failed(failure: Exception) {
         if (failure is AuthFailure.SessionEnded) { clear(); onSessionEnded(); return }
         val code = (failure as? AuthFailure.Http)?.code
-        mutable.update { it.copy(busy = false, error = when {
+        mutable.update { it.copy(busy = false, change = when (code) {
+            // The Session moved on: back to the reloaded checklist instead of resending an old consent.
+            "VERSION_CONFLICT", "INVALID_STATE" -> null
+            "PRICE_CHANGED", "OFFER_UNAVAILABLE" -> it.change?.let { c -> ItemChange(c.replaces) }
+            "PROPOSAL_EXPIRED", "ROUTE_CONFIRMATION_REQUIRED" -> it.change?.copy(proposal = null, route = null)
+            else -> it.change
+        }, error = when {
+            code == "PRICE_CHANGED" -> "Giá vừa thay đổi. Hãy chọn lại sản phẩm."
+            code == "OFFER_UNAVAILABLE" -> "Sản phẩm hiện không còn hàng. Hãy chọn sản phẩm khác."
+            code in setOf("PROPOSAL_EXPIRED", "ROUTE_CONFIRMATION_REQUIRED") -> "Đề xuất đã hết hạn. Hãy xác nhận lại món và số lượng."
+            code in setOf("MAP_PROVIDER_UNCONFIGURED", "MAP_PROVIDER_UNAVAILABLE") -> "Chưa tính được tuyến mới. Danh sách và tuyến cũ vẫn giữ nguyên."
             code in setOf("VERSION_CONFLICT", "PENDING_ITEMS_REQUIRE_CONFIRMATION") -> "Danh sách vừa thay đổi ở nơi khác. Đã tải lại, hãy kiểm tra rồi thử lại."
             code == "INVALID_STATE" -> "Lần mua sắm này đã kết thúc hoặc kế hoạch không còn ở trạng thái đã chốt."
             failure is AuthFailure.Http -> "Chưa thực hiện được (${failure.status} ${failure.code})."
             else -> "Chưa thực hiện được. Kiểm tra kết nối và thử lại."
         }) }
+        if (code in setOf("PRICE_CHANGED", "OFFER_UNAVAILABLE")) picker.onAction(CatalogAction.Reload)
         val id = state.value.session?.id ?: return
         if (code in setOf("VERSION_CONFLICT", "PENDING_ITEMS_REQUIRE_CONFIRMATION", "INVALID_STATE")) try {
             val current = gateway.session(id); currentCoroutineContext().ensureActive()
