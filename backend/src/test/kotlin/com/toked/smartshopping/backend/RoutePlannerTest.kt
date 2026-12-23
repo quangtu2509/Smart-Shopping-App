@@ -87,18 +87,19 @@ class RoutePlannerTest {
         }
         reply("/v2/places", """{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"WinMart+","lat":10.77,"lon":106.70,
             "formatted":"1 Lê Lợi","place_id":"p1","distance":337},"geometry":{"type":"Point","coordinates":[106.70,10.77]}},{"properties":{"name":"no coords"}}]}""")
-        reply("/v1/routematrix", """{"sources_to_targets":[[{"distance":1200,"time":180,"source_index":0,"target_index":0},{"distance":null,"time":null}]]}""")
-        reply("/v1/routing", """{"features":[{"type":"Feature","properties":{"distance":2500,"time":400,"legs":[{"distance":2500,"time":400}]},
+        reply("/v1/routematrix", """{"sources_to_targets":[[{"distance":1200,"time":180,"source_index":0,"target_index":0},{"distance":null,"time":null},{"distance":2500,"time":150}]]}""")
+        reply("/v1/routing", """{"features":[{"type":"Feature","properties":{"distance":2500,"time":150,"legs":[{"distance":2500,"time":150}]},
             "geometry":{"type":"MultiLineString","coordinates":[[[106.70,10.77],[106.71,10.78]],[[106.72,10.79]]]}}]}""")
         server.start()
         try {
             GeoapifyClient(GeoapifyConfig.fixture("http://127.0.0.1:${server.address.port}")).use { client ->
                 val places = client.places("WinMart", Coordinate(10.776, 106.7), 10000, 5)
                 assertEquals(listOf(Place("p1", "WinMart+", "1 Lê Lợi", Coordinate(10.77, 106.70), 337.0)), places, "features without coordinates are skipped")
-                assertEquals(listOf(listOf(Leg(1200.0, 180.0), null)), client.matrix(listOf(Coordinate(1.0, 2.0)), listOf(Coordinate(3.0, 4.0), Coordinate(5.0, 6.0)), "motorcycle"))
+                assertEquals(listOf(listOf(Leg(1200.0, 180.0), null, Leg(2500.0, 300.0))), client.matrix(listOf(Coordinate(1.0, 2.0)), listOf(Coordinate(3.0, 4.0), Coordinate(5.0, 6.0), Coordinate(7.0, 8.0)), "motorcycle"),
+                    "slower legs keep the provider time; faster ones are held to 30 km/h")
                 val line = client.route(listOf(Coordinate(10.77, 106.70), Coordinate(10.79, 106.72)), "motorcycle")!!
                 assertEquals(listOf(listOf(106.70, 10.77), listOf(106.71, 10.78), listOf(106.72, 10.79)), line.geometry)
-                assertEquals(400.0, line.durationSeconds)
+                assertEquals(300.0, line.durationSeconds, 0.001); assertEquals(300.0, line.legs.single().durationSeconds, 0.001)
             }
             assertTrue(seen[0].contains("filter=circle%3A106.7%2C10.776%2C10000") && seen[0].contains("name=WinMart") && seen[0].contains("limit=500"), "limit is applied before the name filter, so ask for the maximum: ${seen[0]}")
             assertTrue(seen[1].startsWith("POST /v1/routematrix") && seen[1].contains(""""location":[2.0,1.0]"""), "matrix points are [lon, lat]")

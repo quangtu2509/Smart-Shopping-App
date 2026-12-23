@@ -42,6 +42,13 @@ interface MapProvider : AutoCloseable {
     override fun close() = Unit
 }
 
+/**
+ * Geoapify times a motorcycle on empty roads (8 min where Google Maps said 16) and its "approximated" traffic overshoots (25 min).
+ * shortcut: 30 km/h average fits 4 Google Maps routes of 1.5-23 km (Thủ Đức, 23/12/2026, 14:30); recalibrate for rush hour or other cities.
+ */
+private const val MAX_AVERAGE_METERS_PER_SECOND = 30 / 3.6
+private fun ridingLeg(meters: Double, freeFlowSeconds: Double) = Leg(meters, maxOf(freeFlowSeconds, meters / MAX_AVERAGE_METERS_PER_SECOND))
+
 class GeoapifyClient(private val config: GeoapifyConfig, clock: Clock = Clock.systemUTC()) : MapProvider {
     private val http = ProviderHttp(Duration.ofSeconds(15), 8 * 1024 * 1024, clock)
     private val json = Json { ignoreUnknownKeys = true }
@@ -71,7 +78,7 @@ class GeoapifyClient(private val config: GeoapifyConfig, clock: Clock = Clock.sy
             rows.map { row -> row.jsonArray.map { cell ->
                 val o = cell.jsonObject
                 val d = o.double("distance"); val t = o.double("time")
-                if (d == null || t == null) null else Leg(d, t)
+                if (d == null || t == null) null else ridingLeg(d, t)
             } }
         }
     }
@@ -82,14 +89,14 @@ class GeoapifyClient(private val config: GeoapifyConfig, clock: Clock = Clock.sy
         return parse(body) { root ->
             val feature = root.array("features").firstOrNull()?.jsonObject ?: return@parse null
             val p = feature.obj("properties")
-            val legs = p.array("legs").map { leg -> leg.jsonObject.let { Leg(it.double("distance") ?: bad(), it.double("time") ?: bad()) } }
+            val legs = p.array("legs").map { leg -> leg.jsonObject.let { ridingLeg(it.double("distance") ?: bad(), it.double("time") ?: bad()) } }
             val geometry = feature.obj("geometry")
             val lines = geometry.array("coordinates")
             // Geoapify documents both LineString and MultiLineString; flatten to one [lon, lat] path.
             val coordinates = if (geometry.string("type") == "LineString") lines else lines.flatMap { it.jsonArray }
             val path = coordinates.map { point -> point.jsonArray.let { listOf(it[0].jsonPrimitive.double, it[1].jsonPrimitive.double) } }
             if (legs.size != waypoints.size - 1 || path.size < 2) bad()
-            RouteLine(legs, thin(path), p.double("distance") ?: bad(), p.double("time") ?: bad())
+            RouteLine(legs, thin(path), p.double("distance") ?: bad(), legs.sumOf { it.durationSeconds })
         }
     }
 
