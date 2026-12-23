@@ -36,7 +36,7 @@ import java.math.RoundingMode
 @Composable
 fun CatalogContent(state: CatalogUiState, references: PlanUiState, onAction: (CatalogAction)->Unit, onBack: ()->Unit,
     modifier: Modifier=Modifier, imageContent: @Composable (Offer,Modifier)->Unit = { offer,imageModifier -> CatalogImage(offer,imageModifier) },
-    onOpenList: ()->Unit = {}, onAddCustom: ()->Unit = {},
+    onOpenList: ()->Unit = {}, onAddCustom: ()->Unit = {}, onOpenStore: (PlanStore)->Unit = {},
     /** Set while shopping (SESSION-03): choosing an offer for the running Session, so the finalized list's actions are hidden. */
     pickTitle: String? = null) {
     BackHandler(onBack=onBack)
@@ -76,6 +76,11 @@ fun CatalogContent(state: CatalogUiState, references: PlanUiState, onAction: (Ca
                             keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={focus.clearFocus();onAction(CatalogAction.Search)}))
                         IconButton({onAction(CatalogAction.Search)}) { Icon(painterResource(R.drawable.ic_auth_arrow_forward),"Tìm sản phẩm") }
                     }
+                }
+                // STORE-02: products of the User's own store live in that store, not in the chains' catalog.
+                val own=plan?.selections?.mapNotNull {references.stores[it.storeId]}?.filter {it.private}.orEmpty()
+                if(own.isNotEmpty() && !state.compare) items(own,key={"own-${it.id}"}) { store ->
+                    OutlinedButton({onOpenStore(store)},Modifier.fillMaxWidth(),enabled=!state.refreshing) { Text("${store.name} · xem món và giá bạn nhập") }
                 }
                 // BR-30: from two chains on, the same catalog can be read by place or product by product.
                 if((plan?.selections?.mapNotNull {it.retailerId}?.distinct()?.size ?: 0)>1) item {
@@ -164,14 +169,7 @@ fun CatalogContent(state: CatalogUiState, references: PlanUiState, onAction: (Ca
             }
         }
     }
-    state.raise?.let { raise ->
-        val item=raise.item;val offer=item.selectedPriceSnapshot
-        AlertDialog(onDismissRequest={onAction(CatalogAction.CancelRaise)},title={Text("Món này đã có trong danh sách")},
-            text={ Text("${offer?.product?.name ?: item.customName.orEmpty()} đang có ${item.quantity.value} ${item.unit}"+
-                (offer?.let { " từ ${retailerName(it.retailerId,references)}, ${catalogPrice(it)}" } ?: "")+". Tăng lên ${raise.to} và giữ nơi mua, giá đã chọn?") },
-            dismissButton={TextButton({onAction(CatalogAction.CancelRaise)}) {Text("Không")}},
-            confirmButton={TextButton({onAction(CatalogAction.ConfirmRaise)}) {Text("Tăng lên ${raise.to}")}})
-    }
+    RaiseDialog(state,references,onAction)
     if(state.filtersOpen) AlertDialog(onDismissRequest={onAction(CatalogAction.Filters(false))},title={Text("Bộ lọc sản phẩm")},text={
         Column(Modifier.heightIn(max=480.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Text("Sắp xếp",style=MaterialTheme.typography.titleMedium)
@@ -185,6 +183,16 @@ fun CatalogContent(state: CatalogUiState, references: PlanUiState, onAction: (Ca
     },confirmButton={TextButton({onAction(CatalogAction.Filters(false))}) {Text("Xong")} })
 }
 
+/** LIST-01: shared by the catalog and the User's own store. */
+@Composable internal fun RaiseDialog(state: CatalogUiState,references: PlanUiState,onAction: (CatalogAction)->Unit) {
+    val raise=state.raise ?: return
+    val item=raise.item;val offer=item.selectedPriceSnapshot
+    AlertDialog(onDismissRequest={onAction(CatalogAction.CancelRaise)},title={Text("Món này đã có trong danh sách")},
+        text={ Text("${offer?.product?.name ?: item.customName.orEmpty()} đang có ${item.quantity.value} ${item.unit}"+
+            (offer?.let { " từ ${retailerName(it.retailerId ?: it.storeId,references)}, ${catalogPrice(it)}" } ?: "")+". Tăng lên ${raise.to} và giữ nơi mua, giá đã chọn?") },
+        dismissButton={TextButton({onAction(CatalogAction.CancelRaise)}) {Text("Không")}},
+        confirmButton={TextButton({onAction(CatalogAction.ConfirmRaise)}) {Text("Tăng lên ${raise.to}")}})
+}
 @Composable private fun ProductCard(offer: Offer,added: Boolean,adding: Boolean,enabled: Boolean,onAdd: ()->Unit,imageContent: @Composable (Offer,Modifier)->Unit) {
     val colors=MaterialTheme.colorScheme
     val name=offer.product?.name ?: "Sản phẩm"
@@ -263,11 +271,11 @@ internal fun salePercent(offer: Offer): Int? {
         Text(text,Modifier.fillMaxWidth().padding(12.dp),style=MaterialTheme.typography.bodySmall,color=if(error) colors.onErrorContainer else colors.onSecondaryContainer)
     }
 }
-private fun retailerName(id: String?,references: PlanUiState)=references.retailers.firstOrNull {it.id==id}?.name ?: "Nơi mua đã chọn"
+private fun retailerName(id: String?,references: PlanUiState)=references.placeNamed(id) ?: "Nơi mua đã chọn"
 /** PRICE-01: when the price was seen, what it applies to and where it came from. */
 internal fun priceSource(offer: Offer): String = listOfNotNull(offer.observedAt?.let { "Ghi nhận ${sessionTime(it)}" },
     when(offer.priceScope) { "STORE" -> "giá tại chi nhánh";"USER_ENTERED" -> "giá bạn nhập";else -> "giá theo chuỗi" },
-    offer.source?.let { "nguồn ${it.substringAfter("://").substringBefore('/').removePrefix("www.")}" }).joinToString(" · ")
+    offer.source?.takeIf { it!="USER" }?.let { "nguồn ${it.substringAfter("://").substringBefore('/').removePrefix("www.")}" }).joinToString(" · ")
 internal fun priceMeta(offer: Offer): String = if(offer.price==null) freshnessLabel(offer.freshness) else "${freshnessLabel(offer.freshness)} · ${priceSource(offer)}"
 private fun sortLabel(sort: String)=when(sort) {"PRICE_ASC"->"Giá tăng dần";"PRICE_DESC"->"Giá giảm dần";else->"Phù hợp nhất"}
 private fun freshnessLabel(value: String)=when(value) {"FRESH"->"Giá mới trong 24 giờ";"STALE"->"Giá đã cũ · kiểm tra lại";"EXPIRED"->"Giá hết hiệu lực";else->"Chưa xác định độ mới"}

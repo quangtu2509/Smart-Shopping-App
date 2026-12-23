@@ -487,6 +487,49 @@ fun Application.authModule(service: AuthService, flows: AuthFlows? = null, catal
                 val result = withContext(Dispatchers.IO) { plans.store(bearer(call), call.parameters["store_id"]!!) }
                 call.respond(Envelope(result, meta(call)))
             }
+            get("/stores/{store_id}/catalog") {
+                val p = call.request.queryParameters
+                if ((p.names() - setOf("category_id", "q", "limit", "cursor")).isNotEmpty()) throw ApiFailure(400, "UNKNOWN_FIELD")
+                call.respond(Envelope(products.storeCatalog(bearer(call), call.parameters["store_id"]!!, p["category_id"], p["q"], queryLimit(call), p["cursor"]), meta(call)))
+            }
+            post("/private-stores") {
+                val access = bearer(call)
+                val b = body(call, setOf("name", "location"), setOf("address", "confirm_duplicate"), stringsOnly = false)
+                val result = withContext(Dispatchers.IO) { plans.createStore(access, call.request.headers["Idempotency-Key"], b) }
+                result.location?.let { call.response.header(HttpHeaders.Location, it) }
+                call.respond(HttpStatusCode.Created, Envelope(result.data, meta(call)))
+            }
+            patch("/private-stores/{store_id}") {
+                val access = bearer(call)
+                val b = body(call, setOf("expected_version"), setOf("name", "location", "address"), stringsOnly = false)
+                val result = withContext(Dispatchers.IO) { plans.changeStore(access, call.parameters["store_id"]!!, call.request.headers["Idempotency-Key"], b) }
+                call.respond(Envelope(result.data, meta(call)))
+            }
+            post("/private-stores/{store_id}/products") {
+                val access = bearer(call)
+                val b = body(call, setOf("expected_version", "category_id", "unit"), setOf("product_id", "custom_name", "package_size"), stringsOnly = false)
+                val result = withContext(Dispatchers.IO) { plans.addStoreProduct(access, call.parameters["store_id"]!!, call.request.headers["Idempotency-Key"], b) }
+                call.respond(HttpStatusCode.Created, Envelope(result.data, meta(call)))
+            }
+            patch("/private-stores/{store_id}/products/{product_id}") {
+                val access = bearer(call)
+                val b = body(call, setOf("expected_version"), setOf("custom_name", "category_id", "package_size", "unit", "status"), stringsOnly = false)
+                val result = withContext(Dispatchers.IO) { plans.changeStoreProduct(access, call.parameters["store_id"]!!, call.parameters["product_id"]!!, call.request.headers["Idempotency-Key"], b) }
+                call.respond(Envelope(result.data, meta(call)))
+            }
+            put("/private-stores/{store_id}/products/{product_id}/offer") {
+                val access = bearer(call)
+                val b = body(call, setOf("expected_version", "price", "currency", "observed_at", "stock_status"), stringsOnly = false)
+                val result = withContext(Dispatchers.IO) { plans.setStoreOffer(access, call.parameters["store_id"]!!, call.parameters["product_id"]!!, call.request.headers["Idempotency-Key"], b) }
+                call.respond(Envelope(result.data, meta(call)))
+            }
+            for (offerOnly in listOf(false, true)) delete("/private-stores/{store_id}/products/{product_id}" + if (offerOnly) "/offer" else "") {
+                val access = bearer(call); val p = call.request.queryParameters
+                if ((p.names() - "expected_version").isNotEmpty()) throw ApiFailure(400, "UNKNOWN_FIELD")
+                val result = withContext(Dispatchers.IO) { plans.removeStoreProduct(access, call.parameters["store_id"]!!, call.parameters["product_id"]!!,
+                    call.request.headers["Idempotency-Key"], p["expected_version"], offerOnly) }
+                call.respond(Envelope(result.data, meta(call)))
+            }
             for (kind in listOf("categories", "brands", "retailers")) get("/$kind") {
                 val parameters = call.request.queryParameters
                 val limit = parameters["limit"]?.toIntOrNull() ?: if (parameters["limit"] == null) 20

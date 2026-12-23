@@ -22,11 +22,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 
 /** Stores that belong to none of the picked chains. */
-private const val OTHER_STORE = "#546E7A"
+internal const val OTHER_STORE = "#546E7A"
 
 /** MAP-02: the "Bản đồ" tab. Works without a Plan and never changes one. */
 @Composable
-fun MapContent(state: MapUiState, onAction: (MapAction) -> Unit, modifier: Modifier = Modifier) {
+fun MapContent(state: MapUiState, onAction: (MapAction) -> Unit, modifier: Modifier = Modifier, onStoreAction: (StoreAction) -> Unit = {}) {
     val focus = LocalFocusManager.current
     val search = { focus.clearFocus(); onAction(MapAction.SearchAddress) }
     LaunchedEffect(Unit) { onAction(MapAction.Open) }
@@ -71,7 +71,7 @@ fun MapContent(state: MapUiState, onAction: (MapAction) -> Unit, modifier: Modif
             if (state.locating) Text("Đang lấy vị trí hiện tại…", style = MaterialTheme.typography.bodyMedium)
             else if (state.start == null) Text("Chạm lên bản đồ hoặc nhập địa chỉ để chọn điểm xuất phát.", style = MaterialTheme.typography.bodyMedium)
             else if (state.picked.isEmpty()) Text("Chọn tối đa ${MapUiState.MAX_CHAINS} chuỗi để xem chi nhánh gần nhất.", style = MaterialTheme.typography.bodyMedium)
-            state.chosen?.let { StoreCard(it, state) }
+            state.chosen?.let { StoreCard(it, state) { onStoreAction(StoreAction.Open(it)) } }
             state.nearest.forEach { NearestRow(it, state, composeColor(color(it.retailerId))) { id -> onAction(MapAction.Select(id)) } }
             if (state.searched != null && !state.loading && state.error == null) {
                 if (state.stores.isEmpty()) Text(if (state.picked.isEmpty()) "Chưa có cửa hàng nào được lưu trong khu vực này. Chọn chuỗi để tìm chi nhánh." else "Không có cửa hàng nào trong khu vực này.",
@@ -79,7 +79,10 @@ fun MapContent(state: MapUiState, onAction: (MapAction) -> Unit, modifier: Modif
                 else state.missingInArea.forEach { Text("${state.name(it)}: không có chi nhánh trong khu vực này.", style = MaterialTheme.typography.bodySmall) }
                 if (state.stores.isEmpty() || state.missingInArea.isNotEmpty()) TextButton({ onAction(MapAction.SearchWider) }) { Text("Tìm rộng hơn") }
             }
-            OutlinedButton({ onAction(MapAction.Locate) }, enabled = !state.locating) { Text("Vị trí hiện tại") }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton({ onAction(MapAction.Locate) }, enabled = !state.locating) { Text("Vị trí hiện tại") }
+                state.start?.let { point -> OutlinedButton({ onStoreAction(StoreAction.New(point)) }) { Text("+ Thêm cửa hàng của bạn tại đây") } }
+            }
             // ADR-0004: attribution stays visible while a map is shown.
             Text("© OpenStreetMap contributors · Powered by Geoapify", style = MaterialTheme.typography.labelSmall)
         }
@@ -87,13 +90,16 @@ fun MapContent(state: MapUiState, onAction: (MapAction) -> Unit, modifier: Modif
 }
 
 @Composable
-private fun StoreCard(store: PlanStore, state: MapUiState) {
+private fun StoreCard(store: PlanStore, state: MapUiState, onOpen: () -> Unit) {
     val context = LocalContext.current
     Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column(Modifier.padding(12.dp)) {
             Text(store.name, style = MaterialTheme.typography.titleMedium)
             Text(listOfNotNull(state.name(store.retailerId) ?: "Cửa hàng riêng".takeIf { store.private }, store.address).joinToString("\n"), style = MaterialTheme.typography.bodySmall)
-            store.location?.let { point -> TextButton({ openGoogleMaps(context, point) }) { Text("Dẫn đường tới đây") } }
+            FlowRow {
+                TextButton(onOpen) { Text("Xem sản phẩm") }
+                store.location?.let { point -> TextButton({ openGoogleMaps(context, point) }) { Text("Dẫn đường tới đây") } }
+            }
         }
     }
 }

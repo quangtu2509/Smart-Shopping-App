@@ -30,18 +30,18 @@ import java.time.format.DateTimeFormatter
 
 /** Checklist groups by place, in the route's visiting order when there is one; custom items (no place) last. */
 internal fun checklistGroups(session: ShoppingSession): List<Pair<String?, List<SessionItem>>> {
-    val order = session.route?.stops?.sortedBy { it.sequence }?.map { it.retailerId }.orEmpty()
+    val order = session.route?.stops?.sortedBy { it.sequence }?.map { it.retailerId ?: it.storeId }.orEmpty()
     return session.items.groupBy { it.storeName ?: it.retailerId }.toList()
-        .sortedWith(compareBy({ it.first == null }, { order.indexOf(it.second.first().retailerId).let { i -> if (i < 0) order.size else i } }))
+        .sortedWith(compareBy({ it.first == null }, { order.indexOf(it.second.first().let { i -> i.retailerId ?: i.storeId }).let { i -> if (i < 0) order.size else i } }))
 }
 
 /** Checklist while shopping, then the completed History. Totals are server values; a missing price is named, never 0 ₫. */
 @Composable
 fun SessionContent(state: SessionUiState, references: PlanUiState, onAction: (SessionAction) -> Unit, modifier: Modifier = Modifier,
-    picker: CatalogUiState = CatalogUiState(), onPickerAction: (CatalogAction) -> Unit = {}) {
+    picker: CatalogUiState = CatalogUiState(), onPickerAction: (CatalogAction) -> Unit = {}, onOpenStore: (PlanStore) -> Unit = {}) {
     state.change?.takeIf { state.session != null }?.let { change ->
         CatalogContent(picker, references, onPickerAction, { onAction(SessionAction.CancelChange) }, modifier,
-            pickTitle = change.replaces?.let { "Thay ${it.name}" } ?: "Thêm món đang mua")
+            pickTitle = change.replaces?.let { "Thay ${it.name}" } ?: "Thêm món đang mua", onOpenStore = onOpenStore)
         if (change.offer != null) ChangeDialog(state, change, change.offer, references, onAction)
         LocationRequest(change.locating) { onAction(SessionAction.Located(it)) }
         return
@@ -87,7 +87,7 @@ fun SessionContent(state: SessionUiState, references: PlanUiState, onAction: (Se
                             item(key = "place-$place") {
                                 val retailer = group.first().retailerId
                                 // The route's branch name needs no reference load, so the header never flashes a placeholder.
-                                Text(group.first().storeName ?: session.route?.stops?.firstOrNull { it.retailerId == retailer }?.name
+                                Text(group.first().storeName ?: session.route?.stops?.firstOrNull { retailer != null && it.retailerId == retailer }?.name
                                     ?: references.retailers.firstOrNull { it.id == retailer }?.name
                                     ?: when { place == null -> "Món tự thêm"; references.referencesLoading -> "Đang tải tên nơi mua…"; else -> "Nơi mua đã chọn" },
                                     Modifier.padding(top = 6.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -147,7 +147,7 @@ fun SessionContent(state: SessionUiState, references: PlanUiState, onAction: (Se
         title = { Text(if (route != null) "Đổi tuyến đi?" else change.replaces?.let { "Thay ${it.name}?" } ?: if (change.merges != null) "Tăng số lượng?" else "Thêm món?") },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(name, style = MaterialTheme.typography.titleSmall)
-            Text("${references.retailers.firstOrNull { it.id == offer.retailerId }?.name ?: "Nơi mua đã chọn"} · " +
+            Text("${references.placeNamed(offer.retailerId ?: offer.storeId) ?: "Nơi mua đã chọn"} · " +
                 (offer.price?.let { planMoney(it.amount.toPlainString(), it.currency) } ?: "chưa có giá (không tính là 0 ₫)"))
             Text(priceMeta(offer), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             change.merges?.let { Text("Món này đã có trong danh sách (${it.quantity.value} ${it.unit}). Số lượng bên dưới là tổng cần mua, tính theo giá hiện tại.") }

@@ -31,6 +31,8 @@ data class PlanUiState(
     val reuse: ReuseState? = null,
 ) {
     val frozen: Boolean get() = saving || opening || pending != null
+    /** Name of a chain, or of the User's own store (a place is a retailer id, else a store id). */
+    fun placeNamed(id: String?): String? = retailers.firstOrNull { it.id == id }?.name ?: stores[id]?.name
     fun branchesOf(retailerId: String): List<PlanStore> = branches.filter { it.retailerId == retailerId }
 }
 
@@ -90,6 +92,10 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
     val session = SessionController(gateway, scope, { close() }, onSessionEnded)
     val route = RouteController(gateway, scope, { view, routeId -> session.start(view, routeId) }, onSessionEnded)
     val map = MapController(gateway, scope, onSessionEnded)
+    val store = StoreController(gateway, scope, { saved ->
+        map.saved(saved)
+        mutable.update { it.copy(stores = it.stores + (saved.id to saved), branches = it.branches.map { b -> if (b.id == saved.id) saved else b }) }
+    }, onSessionEnded)
     private var referenceJob: Job? = null
     private var listJob: Job? = null
     private var formJob: Job? = null
@@ -97,7 +103,7 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
     private var owner: String? = null
 
     fun clear() {
-        catalog.clear(); list.clear(); session.clear(); route.clear(); map.clear()
+        catalog.clear(); list.clear(); session.clear(); route.clear(); map.clear(); store.clear()
         referenceJob?.cancel(); listJob?.cancel(); formJob?.cancel()
         retryJob?.cancel()
         referenceJob = null; listJob = null; formJob = null
@@ -232,21 +238,10 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
         referenceJob = scope.launch {
             try {
                 val limit = gateway.planMaxStores().also { require(it in 1..3) }
-                suspend fun all(kind: String): List<PlanReference> {
-                    val result = mutableListOf<PlanReference>(); val seen = mutableSetOf<String>()
-                    var cursor: String? = null
-                    do {
-                        val page = gateway.planReferences(kind, cursor)
-                        result += page.items
-                        cursor = page.nextCursor
-                        if (cursor != null && !seen.add(cursor)) throw AuthFailure.InvalidResponse()
-                    } while (cursor != null)
-                    return result.distinctBy { it.id }
-                }
                 // Names show as soon as they arrive: every screen labels its prices with them, and branches take longest.
-                val retailers = all("retailers"); currentCoroutineContext().ensureActive()
+                val retailers = gateway.allReferences("retailers"); currentCoroutineContext().ensureActive()
                 mutable.update { it.copy(retailers = retailers, maxStores = if (it.editing || it.step == PlanStep.DETAIL) it.saved?.plan?.maxStores ?: limit else limit) }
-                val categories = all("categories"); currentCoroutineContext().ensureActive()
+                val categories = gateway.allReferences("categories"); currentCoroutineContext().ensureActive()
                 mutable.update { it.copy(categories = categories) }
                 val branches = mutableListOf<PlanStore>(); val seen = mutableSetOf<String>()
                 var cursor: String? = null

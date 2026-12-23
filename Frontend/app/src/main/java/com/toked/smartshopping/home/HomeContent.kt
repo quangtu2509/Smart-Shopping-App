@@ -34,6 +34,7 @@ import com.toked.smartshopping.shopping.SessionUiState
 import com.toked.smartshopping.shopping.MapAction
 import com.toked.smartshopping.shopping.MapContent
 import com.toked.smartshopping.shopping.MapUiState
+import com.toked.smartshopping.shopping.StoreAction
 
 private enum class HomeTab(val label: String, val symbol: HomeSymbol) {
     HOME("Trang chủ", HomeSymbol.HOME), MAP("Bản đồ", HomeSymbol.MAP),
@@ -56,6 +57,7 @@ fun HomeContent(
     onSessionAction: (SessionAction) -> Unit = {},
     map: MapUiState = MapUiState(),
     onMapAction: (MapAction) -> Unit = {},
+    onStoreAction: (StoreAction) -> Unit = {},
 ) {
     var tab by rememberSaveable(email) { mutableStateOf(HomeTab.HOME) }
     var notice by rememberSaveable(email) { mutableStateOf<String?>(null) }
@@ -88,7 +90,7 @@ fun HomeContent(
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
             // Outside the scrolling column: the map needs a bounded height and its own gestures.
-            if (tab == HomeTab.MAP) MapContent(map, onMapAction)
+            if (tab == HomeTab.MAP) MapContent(map, onMapAction, onStoreAction = onStoreAction)
             else Column(
                 Modifier.widthIn(max = 600.dp).fillMaxSize()
                     .verticalScroll(rememberScrollState()).padding(16.dp),

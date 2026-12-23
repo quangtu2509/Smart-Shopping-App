@@ -31,6 +31,26 @@ class ProductService(private val db: Database, private val auth: AuthService, pr
             ProductDetail(product, result.items, result.warnings)
         }
     }
+    /** API-STORE-04. A chain Store shows its chain's catalog read-only, with the price scope spelled out (BR-72/73). */
+    suspend fun storeCatalog(access: String, storeId: String, category: String?, q: String?, limit: Int, cursor: String?): StoreCatalog = withContext(Dispatchers.IO) {
+        pageLimit(limit); searchQuery(q)
+        db.transaction { c ->
+            val owner = auth.authenticatedOwner(c, access)
+            val read = ShoppingRead(c, owner, clock); val store = read.store(storeId)
+            if (store.visibility == "PRIVATE") return@transaction read.privateCatalog(store, category, q, limit, cursor)
+            val token = ShoppingCursor(listOf(owner.toString(), "store-catalog", store.id, category, q), cursor)
+            val offers = query(c, """SELECT o.payload,e.fetched_at,s.error_code,b.name AS brand_name FROM catalog_entries e JOIN shopping_offers o ON o.kind='CATALOG' AND o.id=e.offer_id
+                JOIN shopping_products p ON p.id=o.product_id LEFT JOIN shopping_brands b ON b.id=p.brand_id JOIN catalog_sources s ON s.retailer_id=e.retailer_id
+                WHERE e.active AND e.retailer_id=? AND (?::text IS NULL OR ?=ANY(e.category_ids))
+                AND (?::text IS NULL OR position(lower(?) in lower(concat(p.payload->>'name',' ',b.name)))>0) AND (?::text IS NULL OR o.id>?) ORDER BY o.id LIMIT ?""",
+                store.retailer_id, category, category, q, q, token.after, token.after, limit + 1).use { s -> s.executeQuery().use { r -> buildList { while (r.next()) add(offer(r, null, true)) } } }
+            val page = offers.take(limit)
+            StoreCatalog(store, page.map { o -> val p = o.product!!
+                StoreProduct(o.ref.id, store.id, p.id, null, p.name, p.category_id, p.package_size, p.unit, "ACTIVE", o, store.version) },
+                if (offers.size > limit) token.next(page.last().ref.id) else null, if (offers.isEmpty()) CatalogStatus.EMPTY else CatalogStatus.READY,
+                listOf(ShoppingWarning("RETAILER_PRICE_NOT_STORE_CONFIRMED", "Giá theo chuỗi, chưa xác nhận riêng cho chi nhánh.")))
+        }
+    }
     /** API-COMPARE-01: products sold under the same name words by at least two of the Plan's chains. Read-only; nothing is matched for the User. */
     suspend fun comparisons(access: String, planId: String, q: String?, category: String?, limit: Int, cursor: String?): ProductComparison = withContext(Dispatchers.IO) {
         pageLimit(limit); searchQuery(q)
@@ -192,7 +212,6 @@ class ProductService(private val db: Database, private val auth: AuthService, pr
                 add(offer(r, plan, filter.store != null))
             }
         } } }
-        if (plan.selections.any { it.retailer_id == null }) warnings += ShoppingWarning("PRIVATE_CATALOG_UNAVAILABLE", "Chưa có dữ liệu catalog cho cửa hàng riêng trong kế hoạch.")
         val status = when {
             !ignoreLoading && plan.catalog_status == CatalogStatus.LOADING -> CatalogStatus.LOADING
             results.any { it.status == CatalogStatus.FAILED } && offers.isEmpty() && results.none { it.status in setOf(CatalogStatus.READY, CatalogStatus.PARTIAL) } -> CatalogStatus.FAILED
@@ -205,13 +224,13 @@ class ProductService(private val db: Database, private val auth: AuthService, pr
     }
     private fun catalogArgs(c: Connection, plan: Plan, retailers: List<String>, categories: List<String>, q: String?, brand: String? = null, productId: String? = null): Array<Any?> =
         arrayOf(c.createArrayOf("text", retailers.toTypedArray()), c.createArrayOf("text", categories.toTypedArray()), plan.currency, q, q, brand, brand, productId, productId)
-    private fun offer(r: java.sql.ResultSet, plan: Plan, storeFilter: Boolean = false): Offer {
+    private fun offer(r: java.sql.ResultSet, plan: Plan?, storeFilter: Boolean = false): Offer {
         var offer = shoppingJson.decodeFromString<Offer>(r.getString("payload"))
         if(!offer.version.startsWith("cf_price2_")) offer=offer.copy(price=null,warnings=offer.warnings+ShoppingWarning("STORE_PRICE_SCOPE_UNVERIFIED","Cache cũ chưa được xác minh phạm vi giá; hãy cập nhật sản phẩm."))
         offer=offer.copy(product=offer.product?.let {it.copy(brand_name=it.brand_name ?: r.getString("brand_name"))})
         if (r.instant("fetched_at").isBefore(clock.instant().minusSeconds(900)) || r.getString("error_code") != null)
             offer = offer.copy(freshness = if (offer.freshness == Freshness.UNKNOWN) Freshness.UNKNOWN else Freshness.STALE)
-        if (storeFilter || plan.selections.any { it.store_id != null && it.retailer_id == offer.retailer_id })
+        if (storeFilter || plan!!.selections.any { it.store_id != null && it.retailer_id == offer.retailer_id })
             offer = offer.copy(warnings = offer.warnings + ShoppingWarning("RETAILER_PRICE_NOT_STORE_CONFIRMED", "Giá theo chuỗi, chưa xác nhận riêng cho chi nhánh."))
         return offer.expireAt(clock.instant())
     }

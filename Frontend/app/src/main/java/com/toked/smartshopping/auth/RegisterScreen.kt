@@ -33,6 +33,7 @@ fun RegisterScreen(viewModel: RegisterViewModel, modifier: Modifier = Modifier) 
     val picker by viewModel.plans.session.picker.state.collectAsStateWithLifecycle()
     val route by viewModel.plans.route.state.collectAsStateWithLifecycle()
     val map by viewModel.plans.map.state.collectAsStateWithLifecycle()
+    val store by viewModel.plans.store.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -70,7 +71,7 @@ fun RegisterScreen(viewModel: RegisterViewModel, modifier: Modifier = Modifier) 
         list = list, onListAction = viewModel.plans.list::onAction,
         session = session, onSessionAction = viewModel.plans.session::onAction, picker = picker, onPickerAction = viewModel.plans.session.picker::onAction,
         route = route, onRouteAction = viewModel.plans.route::onAction,
-        map = map, onMapAction = viewModel.plans.map::onAction)
+        map = map, onMapAction = viewModel.plans.map::onAction, store = store, onStoreAction = viewModel.plans.store::onAction)
 }
 
 @Composable
@@ -113,6 +114,8 @@ fun AuthContent(
     onRouteAction: (RouteAction)->Unit = {},
     map: MapUiState = MapUiState(),
     onMapAction: (MapAction)->Unit = {},
+    store: StoreUiState = StoreUiState(),
+    onStoreAction: (StoreAction)->Unit = {},
 ) {
     if (state.page == AuthPage.ONBOARDING) {
         ShoppingProfileContent(state.profile, onProfileEdit, onProfileSelect, onProfileSave, onSkip,
@@ -121,13 +124,20 @@ fun AuthContent(
     }
     if (state.page == AuthPage.HOME_ENTRY) {
         SessionDialogs(session, onSessionAction)
-        if (session.open) { SessionContent(session, plans, onSessionAction, modifier, picker, onPickerAction); return }
+        if (store.open) {
+            // While shopping, a chosen product goes to the Session's own quantity and route questions, which wait under this screen.
+            StoreContent(store, onStoreAction, plans.copy(retailers = plans.retailers.ifEmpty { map.retailers }), modifier, if (session.open) picker else catalog,
+                if (session.open) ({ onStoreAction(StoreAction.Close); onPickerAction(it) }) else onCatalogAction)
+            return
+        }
+        val openStore: (PlanStore) -> Unit = { onStoreAction(StoreAction.Open(it, (if (session.open) picker else catalog).plan?.plan?.categoryIds.orEmpty())) }
+        if (session.open) { SessionContent(session, plans, onSessionAction, modifier, picker, onPickerAction, openStore); return }
         if (route.open) {
             RouteContent(route, onRouteAction, modifier)
             return
         }
         if (plans.step != PlanStep.CLOSED) {
-            PlanContent(plans, onPlanAction, modifier, catalog, onCatalogAction, list, onListAction)
+            PlanContent(plans, onPlanAction, modifier, catalog, onCatalogAction, list, onListAction, openStore)
             return
         }
         key(state.account?.userId) {
@@ -141,7 +151,7 @@ fun AuthContent(
                 modifier = modifier,
                 plans = plans, onPlanAction = onPlanAction,
                 session = session, onSessionAction = onSessionAction,
-                map = map, onMapAction = onMapAction,
+                map = map, onMapAction = onMapAction, onStoreAction = onStoreAction,
             )
         }
         return

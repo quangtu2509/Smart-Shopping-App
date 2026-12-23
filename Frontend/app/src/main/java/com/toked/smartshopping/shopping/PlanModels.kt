@@ -20,6 +20,11 @@ data class PlanStore(val id: String, val retailerId: String?, val name: String, 
 data class NearestStore(val retailerId: String, val store: PlanStore?, val meters: Double?, val seconds: Double?, val kind: String)
 data class AddressOption(val label: String, val location: GeoPoint)
 data class PlanStorePage(val items: List<PlanStore>, val nextCursor: String?, val warnings: List<String>, val attribution: List<String>)
+/** STORE-02: `custom` is false when the name comes from the shared catalog; `offer` null means no price yet, never 0 ₫. */
+data class StoreProduct(val id: String, val name: String, val custom: Boolean, val categoryId: String, val packageSize: String?, val unit: String,
+    val active: Boolean, val offer: Offer?)
+data class StoreCatalogPage(val store: PlanStore, val items: List<StoreProduct>, val nextCursor: String?, val warnings: List<String>)
+data class StoreProductChange(val storeVersion: Int, val item: StoreProduct)
 data class PlanMutation(val key: String, val body: String, val planId: String? = null)
 
 private val MARKS = Regex("\\p{Mn}+")
@@ -65,6 +70,26 @@ interface PlanGateway : CatalogGateway {
     suspend fun geocode(query: String, bias: GeoPoint?): List<AddressOption> = throw AuthFailure.Unconfigured()
     suspend fun mapStores(area: MapArea, retailerIds: List<String>): PlanStorePage = throw AuthFailure.Unconfigured()
     suspend fun nearestStores(start: GeoPoint, retailerIds: List<String>): List<NearestStore> = throw AuthFailure.Unconfigured()
+    /** API-MAP-02; null when nothing is known about the point. */
+    suspend fun addressAt(point: GeoPoint): AddressOption? = throw AuthFailure.Unconfigured()
+    /** API-STORE-02..09. A null id creates; removals answer the Store's new version. */
+    suspend fun storeCatalog(storeId: String, query: String, cursor: String?): StoreCatalogPage = throw AuthFailure.Unconfigured()
+    suspend fun saveStore(storeId: String?, mutation: PlanMutation): PlanStore = throw AuthFailure.Unconfigured()
+    suspend fun saveStoreProduct(storeId: String, productId: String?, mutation: PlanMutation): StoreProductChange = throw AuthFailure.Unconfigured()
+    suspend fun setStoreOffer(storeId: String, productId: String, mutation: PlanMutation): StoreProductChange = throw AuthFailure.Unconfigured()
+    suspend fun removeStoreProduct(storeId: String, productId: String, version: Int, offerOnly: Boolean): Int = throw AuthFailure.Unconfigured()
+}
+
+internal suspend fun PlanGateway.allReferences(kind: String): List<PlanReference> {
+    val result = mutableListOf<PlanReference>(); val seen = mutableSetOf<String>()
+    var cursor: String? = null
+    do {
+        val page = planReferences(kind, cursor)
+        result += page.items
+        cursor = page.nextCursor
+        if (cursor != null && !seen.add(cursor)) throw AuthFailure.InvalidResponse()
+    } while (cursor != null)
+    return result.distinctBy { it.id }
 }
 
 /** API-FINAL-01: `view` holds the items and server totals with current catalog prices applied. */
@@ -142,10 +167,28 @@ internal object PlanDecoders {
     private fun storeObject(s: JSONObject) = PlanStore(s.getString("id"), if (s.isNull("retailer_id")) null else s.getString("retailer_id"),
         s.getString("name"), if (s.isNull("address")) null else s.getString("address"), s.getString("visibility") == "PRIVATE",
         if (s.isNull("location")) null else ShoppingContracts.point(s.getJSONObject("location")), s.optInt("version", 1))
-    fun addresses(raw: String): List<AddressOption> = decode { items(data(raw).put("items", data(raw).getJSONArray("results"))) { a ->
+    fun storeCatalog(raw: String): StoreCatalogPage = decode {
+        val d = data(raw); val warnings = d.getJSONArray("warnings")
+        StoreCatalogPage(storeObject(d.getJSONObject("store")), items(d, ::storeProduct), cursor(d), (0 until warnings.length()).map { warnings.getJSONObject(it).getString("message") })
+    }
+    fun storeProductChange(raw: String): StoreProductChange = decode { data(raw).let { StoreProductChange(it.getInt("store_version"), storeProduct(it.getJSONObject("item"))) } }
+    fun storeVersion(raw: String): Int = decode { data(raw).getInt("store_version") }
+    private fun storeProduct(p: JSONObject): StoreProduct {
+        val id = p.getString("id"); val name = p.getString("name"); val unit = p.getString("unit"); val category = p.getString("category_id")
+        // A private product has no catalog Product; the add flow still needs its name and unit.
+        val offer = if (p.isNull("offer")) null else ShoppingContracts.offer(p.getJSONObject("offer")).let { o ->
+            o.copy(product = o.product ?: Product(id, name, category, unit, Quantity.parse("1"), null, null, null, null)) }
+        return StoreProduct(id, name, !p.isNull("custom_name"), category, if (p.isNull("package_size")) null else p.getString("package_size"), unit,
+            p.getString("status").also { require(it in setOf("ACTIVE", "INACTIVE")) } == "ACTIVE", offer)
+    }
+    /** `details.candidates` of 409 DUPLICATE_STORE. */
+    fun candidates(json: String?): List<PlanStore> = decode { org.json.JSONArray(json ?: "[]").let { a -> (0 until a.length()).map { storeObject(a.getJSONObject(it)) } } }
+    fun address(raw: String): AddressOption? = decode { data(raw).let { if (it.isNull("result")) null else address(it.getJSONObject("result")) } }
+    private fun address(a: JSONObject): AddressOption {
         val point = ShoppingContracts.point(a.getJSONObject("location"))
-        AddressOption(if (a.isNull("formatted_address")) "%.5f, %.5f".format(Locale.ROOT, point.latitude, point.longitude) else a.getString("formatted_address"), point)
-    } }
+        return AddressOption(if (a.isNull("formatted_address")) "%.5f, %.5f".format(Locale.ROOT, point.latitude, point.longitude) else a.getString("formatted_address"), point)
+    }
+    fun addresses(raw: String): List<AddressOption> = decode { items(data(raw).put("items", data(raw).getJSONArray("results")), ::address) }
     fun nearest(raw: String): List<NearestStore> = decode { items(data(raw).put("items", data(raw).getJSONArray("retailer_results"))) { n ->
         fun number(field: String) = if (n.isNull(field)) null else n.getDouble(field)
         NearestStore(n.getString("retailer_id"), if (n.isNull("store")) null else storeObject(n.getJSONObject("store")), number("distance_meters"), number("duration_seconds"),

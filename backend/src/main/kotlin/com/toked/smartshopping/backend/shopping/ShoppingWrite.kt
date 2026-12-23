@@ -1,6 +1,7 @@
 package com.toked.smartshopping.backend.shopping
 
 import com.toked.smartshopping.backend.*
+import com.toked.smartshopping.backend.map.metersTo
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import java.sql.Connection
@@ -321,8 +322,7 @@ class ShoppingWrite internal constructor(c: Connection, owner: UUID, clock: Cloc
         val draft = ItemChangeProposal(UUID.randomUUID().toString(), sessionId.toString(), s.version, kind, old?.id, input.offer_ref, chosen.offer.version,
             chosen.offer.retailer_id, chosen.offer.store_id, money.quantity(input.quantity, chosen.step).stripTrailingZeros().toPlainString(),
             priority ?: old?.priority ?: Priority.RECOMMENDED,
-            // A private store has no retailer and therefore no stop; its items stay checklist-only, like custom items.
-            route != null && chosen.offer.retailer_id != null && route.stops.none { it.retailer_id == chosen.offer.retailer_id },
+            route != null && route.stops.none { it.place == (chosen.offer.retailer_id ?: chosen.offer.store_id) },
             clock.instant().plusSeconds(600).toString(), emptyList())
         val after = items.filter { it.id != old?.id } + changedItem(draft, chosen)
         val proposal = draft.copy(warnings = money.sessionSummary(s.budget, s.currency, after).warnings.filter { it.code == "OVER_BUDGET" })
@@ -460,7 +460,7 @@ class ShoppingWrite internal constructor(c: Connection, owner: UUID, clock: Cloc
         skipped: List<String>, now: Instant): RouteView {
         val missing = route.missingRetailerIds
         return RouteView(runId.toString(), planId.toString(), revision, "READY", mode, start,
-            route.stops.mapIndexed { index, stop -> RouteStop(UUID.randomUUID().toString(), index + 1, stop.candidate.retailerId, stop.candidate.storeId,
+            route.stops.mapIndexed { index, stop -> RouteStop(UUID.randomUUID().toString(), index + 1, stop.candidate.retailerId.takeIf { stop.candidate.source != PRIVATE_STORE }, stop.candidate.storeId,
                 stop.candidate.name, stop.candidate.address, stop.candidate.location, stop.candidate.source, stop.leg.distanceMeters, stop.leg.durationSeconds) },
             route.line.geometry, route.line.distanceMeters, route.line.durationSeconds, missing,
             listOfNotNull(ShoppingWarning("STORE_NOT_ON_ROUTE", "Chưa tìm thấy chi nhánh cho một số nơi mua; các món đó vẫn có trong danh sách.", missing).takeIf { missing.isNotEmpty() },
@@ -472,6 +472,103 @@ class ShoppingWrite internal constructor(c: Connection, owner: UUID, clock: Cloc
         execute(c, "INSERT INTO shopping_artifacts(id,plan_id,input_version,kind,status) VALUES (?,?,?,'ROUTE',?)", id, p.id, p.version, status)
         execute(c, "INSERT INTO shopping_routes(id,plan_id,owner_id,plan_revision,payload,error_code,missing_retailer_ids,created_at) VALUES (?,?,?,?,?::jsonb,?,?::jsonb,?)",
             id, p.id, owner, revision, view?.let { shoppingJson.encodeToString(it) }, error, shoppingJson.encodeToString(missing), now)
+    }
+    /** API-STORE-02 (BR-63, BR-70). The owner always comes from the session; nothing is sent to OSM. */
+    fun createPrivateStore(name: String, address: String?, location: Coordinate, confirmDuplicate: Boolean): StoreSnapshot {
+        val title = label(name, "name", 200)
+        if (!confirmDuplicate) {
+            val near = nearbyStores(location)
+            if (near.isNotEmpty()) throw ApiFailure(409, "DUPLICATE_STORE", details = buildJsonObject { put("candidates", shoppingJson.encodeToJsonElement(near)) })
+        }
+        val store = StoreSnapshot(UUID.randomUUID().toString(), 1, null, title, address?.let { label(it, "address", 300) }, location, "USER", "PRIVATE")
+        execute(c, "INSERT INTO shopping_stores(id,owner_id,visibility,payload) VALUES (?,?,'PRIVATE',?::jsonb)", store.id, owner, shoppingJson.encodeToString(store))
+        return store(store.id)
+    }
+    /** Stores this User may see within 50 m, nearest first; the box only keeps the scan small. */
+    private fun nearbyStores(at: Coordinate): List<StoreSnapshot> = query(c, """SELECT payload,owner_id FROM shopping_stores WHERE (visibility='PUBLIC' OR owner_id=?)
+        AND (payload->'location'->>'latitude')::numeric BETWEEN ? AND ? AND (payload->'location'->>'longitude')::numeric BETWEEN ? AND ?""",
+        owner, at.latitude - 0.001, at.latitude + 0.001, at.longitude - 0.002, at.longitude + 0.002).use { s -> s.executeQuery().use { r -> buildList {
+            while (r.next()) add(shoppingJson.decodeFromString<StoreSnapshot>(r.getString(1)).copy(can_edit = r.getObject("owner_id") == owner))
+        } } }.map { it to it.location!!.metersTo(at) }.filter { it.second <= 50 }.sortedBy { it.second }.take(5).map { it.first }
+    private fun label(value: String, field: String, max: Int): String = value.trim().also { if (it.isEmpty()) invalid(field, "REQUIRED"); if (it.length > max) invalid(field, "TOO_LONG") }
+    /** Every write to a Store: someone else's is 404, a chain's catalog is 403, and the version must be the one the owner saw. */
+    private fun ownStore(id: String, expected: Int): StoreSnapshot = store(id).also {
+        if (it.visibility != "PRIVATE") throw ApiFailure(403, "READ_ONLY_STORE")
+        if (it.version != expected) throw ApiFailure(409, "VERSION_CONFLICT", details = buildJsonObject { put("current_version", it.version) })
+    }
+    private fun saveStore(store: StoreSnapshot): StoreSnapshot = store.copy(version = store.version + 1).also {
+        execute(c, "UPDATE shopping_stores SET payload=?::jsonb WHERE id=? AND owner_id=?", shoppingJson.encodeToString(it.copy(can_edit = false)), it.id, owner)
+    }
+    /** API-STORE-03. A moved Store makes READY routes through it stale; a route being followed is left alone. */
+    fun changePrivateStore(id: String, expected: Int, name: String?, location: Coordinate?, address: String?, changeAddress: Boolean): StoreSnapshot {
+        val store = ownStore(id, expected)
+        if (location != null && location != store.location) execute(c, """UPDATE shopping_artifacts a SET status='INVALIDATED' FROM shopping_routes r WHERE r.id=a.id AND r.owner_id=? AND a.status='READY'
+            AND r.payload->'stops' @> ?::jsonb""", owner, buildJsonArray { addJsonObject { put("store_id", id) } }.toString())
+        return saveStore(store.copy(name = name?.let { label(it, "name", 200) } ?: store.name, location = location ?: store.location,
+            address = if (changeAddress) address?.let { label(it, "address", 300) } else store.address))
+    }
+    private fun changed(store: StoreSnapshot, productId: String): StoreProductChange = saveStore(store).let {
+        StoreProductChange(it.version, privateProducts(it, null, null, productId, null, 1).single())
+    }
+    private fun ownProduct(store: StoreSnapshot, id: String): StoreProduct = privateProducts(store, null, null, id, null, 1).firstOrNull() ?: throw ApiFailure(404, "RESOURCE_NOT_FOUND")
+    private fun uniqueProduct(storeId: String, except: String?, productId: String?, customName: String?, unit: String) {
+        query(c, "SELECT id FROM shopping_store_products WHERE store_id=? AND id IS DISTINCT FROM ? AND ((?::text IS NOT NULL AND product_id=?) OR (lower(custom_name)=lower(?) AND unit=?))",
+            storeId, except, productId, productId, customName, unit).use { s -> s.executeQuery().use { r ->
+            if (r.next()) throw ApiFailure(409, "DUPLICATE_ITEM", details = buildJsonObject { put("item_id", r.getString(1)) })
+        } }
+    }
+    private fun packageSize(value: String?): java.math.BigDecimal? = value?.let { money.decimal(it, "package_size").also { size -> if (size.signum() <= 0) invalid("package_size", "MUST_BE_POSITIVE") } }
+    /** API-STORE-05. The product has no price until API-STORE-07; its own name never becomes a shared Product. */
+    fun addStoreProduct(storeId: String, expected: Int, productId: String?, customName: String?, category: String, size: String?, unit: String): StoreProductChange {
+        val store = ownStore(storeId, expected)
+        if ((productId == null) == (customName == null)) invalid("product_id", "CHOOSE_PRODUCT_OR_CUSTOM_NAME")
+        productId?.let { query(c, "SELECT 1 FROM shopping_products WHERE id=?", it).use { s -> s.executeQuery().use { r -> if (!r.next()) invalid("product_id", "UNKNOWN_REFERENCE") } } }
+        validateCategories(listOf(category))
+        val name = customName?.let { label(it, "custom_name", 200) }; val measure = label(unit, "unit", 30)
+        uniqueProduct(storeId, null, productId, name, measure)
+        val id = UUID.randomUUID().toString()
+        execute(c, "INSERT INTO shopping_store_products(id,store_id,product_id,custom_name,category_id,unit,quantity_step,package_size) VALUES (?,?,?,?,?,?,?,?)",
+            id, storeId, productId, name, category, measure, (customQuantitySteps[measure] ?: "1").toBigDecimal(), packageSize(size))
+        return changed(store, id)
+    }
+    /** API-STORE-06. Items already chosen into a Plan, Session or History keep their own snapshot. */
+    fun changeStoreProduct(storeId: String, id: String, expected: Int, customName: String?, category: String?, size: String?, changeSize: Boolean, unit: String?, status: String?): StoreProductChange {
+        val store = ownStore(storeId, expected); val old = ownProduct(store, id)
+        if (customName != null && old.product_id != null) invalid("custom_name", "NOT_ALLOWED")
+        category?.let { validateCategories(listOf(it)) }
+        if (status != null && status !in setOf("ACTIVE", "INACTIVE")) invalid("status", "INVALID_ENUM")
+        val name = customName?.let { label(it, "custom_name", 200) } ?: old.custom_name; val measure = unit?.let { label(it, "unit", 30) } ?: old.unit
+        uniqueProduct(storeId, id, null, name, measure)
+        execute(c, "UPDATE shopping_store_products SET custom_name=?,category_id=?,unit=?,quantity_step=?,package_size=?,status=? WHERE id=? AND store_id=?", name, category ?: old.category_id, measure,
+            (customQuantitySteps[measure] ?: "1").toBigDecimal(), packageSize(if (changeSize) size else old.package_size), status ?: old.status, id, storeId)
+        return changed(store, id)
+    }
+    /** API-STORE-07: one current price per product. The source is always the User, never the client's claim. */
+    fun setStoreOffer(storeId: String, id: String, expected: Int, price: String, currency: String, observedAt: String, stock: StockStatus): StoreProductChange {
+        val store = ownStore(storeId, expected); val product = ownProduct(store, id)
+        val amount = money.amount(price, currency); val now = clock.instant()
+        val observed = try { Instant.parse(observedAt) } catch (_: java.time.format.DateTimeParseException) { invalid("observed_at", "INVALID_TIMESTAMP") }
+        // Phone clocks run a little ahead; anything more than that is a future price.
+        if (observed > now.plusSeconds(300)) invalid("observed_at", "IN_THE_FUTURE")
+        val offer = Offer(OfferRef(OfferKind.PRIVATE, id), "user_${UUID.randomUUID()}", store_product_id = id, store_id = storeId, price = amount.toPlainString(), currency = currency,
+            source = "USER", observed_at = minOf(observed, now).toString(), price_scope = PriceScope.USER_ENTERED, freshness = Freshness.FRESH, stock_status = stock,
+            warnings = listOf(ShoppingWarning("USER_ENTERED_PRICE", "Giá bạn tự nhập, cửa hàng chưa xác nhận.")))
+        execute(c, """INSERT INTO shopping_offers(kind,id,product_id,store_id,store_product_id,currency,payload) VALUES ('PRIVATE',?,?,?,?,?,?::jsonb)
+            ON CONFLICT(kind,id) DO UPDATE SET currency=EXCLUDED.currency,payload=EXCLUDED.payload""", id, product.product_id, storeId, id, currency, shoppingJson.encodeToString(offer))
+        return changed(store, id)
+    }
+    /** API-STORE-09. */
+    fun removeStoreOffer(storeId: String, id: String, expected: Int): StoreProductChange {
+        val store = ownStore(storeId, expected); ownProduct(store, id)
+        execute(c, "DELETE FROM shopping_offers WHERE kind='PRIVATE' AND store_id=? AND store_product_id=?", storeId, id)
+        return changed(store, id)
+    }
+    /** API-STORE-08. Items refer to offers without a foreign key, so their snapshots survive this. */
+    fun removeStoreProduct(storeId: String, id: String, expected: Int): StoreProductRemoval {
+        val store = ownStore(storeId, expected); ownProduct(store, id)
+        execute(c, "DELETE FROM shopping_offers WHERE kind='PRIVATE' AND store_id=? AND store_product_id=?", storeId, id)
+        execute(c, "DELETE FROM shopping_store_products WHERE store_id=? AND id=?", storeId, id)
+        return StoreProductRemoval(saveStore(store).version, id)
     }
     /** Dependency marker only; no optimization/routing provider is executed here. */
     fun registerArtifact(id: UUID, expected: Int, kind: String, status: String): UUID {

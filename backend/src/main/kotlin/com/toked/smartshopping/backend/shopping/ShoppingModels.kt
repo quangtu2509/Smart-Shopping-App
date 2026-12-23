@@ -32,6 +32,15 @@ import kotlinx.serialization.Serializable
     val confidence: Double? = null, val list_price: String? = null, val promotion: String? = null,
     val unit_price: String? = null, val warnings: List<ShoppingWarning> = emptyList(),
 )
+/** API-STORE-04..09. For a chain Store the rows come from the read-only catalog and `id` is the offer id. */
+@Serializable data class StoreProduct(
+    val id: String, val store_id: String, val product_id: String?, val custom_name: String?, val name: String, val category_id: String,
+    val package_size: String?, val unit: String, val status: String, val offer: Offer?, val store_version: Int,
+)
+@Serializable data class StoreCatalog(val store: StoreSnapshot, val items: List<StoreProduct>, val next_cursor: String?, val status: CatalogStatus,
+    val warnings: List<ShoppingWarning>)
+@Serializable data class StoreProductChange(val store_version: Int, val item: StoreProduct)
+@Serializable data class StoreProductRemoval(val store_version: Int, val removed_product_id: String)
 @Serializable data class BudgetSummary(
     val currency: String, val budget: String, val selected_total: String, val remaining_budget: String,
     val is_complete: Boolean, val missing_price_item_ids: List<String>, val over_budget_amount: String,
@@ -113,11 +122,14 @@ import kotlinx.serialization.Serializable
     val id: String, val kind: String = "TEMPLATE_REUSE", val resource_id: String, val status: String, val input_version: Int,
     val result: TemplateReuseResult?, val error: RunError?, val created_at: String, val expires_at: String, val items: List<TemplateItem>,
 )
-/** ROUTE-01. `source` is GEOAPIFY:<place_id>, PLAN_STORE or MANUAL (a point the User placed for a retailer with no branch found). */
+/** ROUTE-01. `source` is GEOAPIFY:<place_id>, PLAN_STORE, PRIVATE_STORE or MANUAL (a point the User placed for a retailer with no branch found). */
 @Serializable data class RouteStop(
-    val id: String, val sequence: Int, val retailer_id: String, val store_id: String?, val name: String, val address: String?,
+    val id: String, val sequence: Int, val retailer_id: String?, val store_id: String?, val name: String, val address: String?,
     val location: Coordinate, val source: String, val leg_distance_meters: Double, val leg_duration_seconds: Double,
-)
+) {
+    /** Where the stop's items are bought: the chain, or the User's own Store (which has no retailer). */
+    val place: String get() = retailer_id ?: store_id!!
+}
 /** `geometry` is the [longitude, latitude] path; times are estimates without live traffic. */
 @Serializable data class RouteView(
     val id: String, val plan_id: String, val plan_revision: Int, val status: String, val travel_mode: String,
@@ -129,6 +141,7 @@ import kotlinx.serialization.Serializable
 data class ChosenStop(val location: Coordinate, val placeId: String? = null, val name: String? = null, val address: String? = null)
 @Serializable data class RouteCandidate(val place_id: String?, val store_id: String?, val name: String, val address: String?,
     val location: Coordinate, val distance_meters: Double?, val source: String)
+/** `retailer_id` is the private Store's id when the place is not a chain. */
 @Serializable data class RetailerCandidates(val retailer_id: String, val name: String, val candidates: List<RouteCandidate>)
 /** Branches near the start for each retailer of the finalized Plan, nearest first (straight-line distance from the provider). */
 @Serializable data class RouteCandidates(val retailers: List<RetailerCandidates>, val radius_meters: Int, val attribution: List<StoreAttribution>)

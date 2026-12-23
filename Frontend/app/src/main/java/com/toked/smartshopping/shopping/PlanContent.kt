@@ -35,10 +35,10 @@ import com.toked.smartshopping.R
 @Composable
 fun PlanContent(state: PlanUiState, onAction: (PlanAction) -> Unit, modifier: Modifier = Modifier,
     catalog: CatalogUiState = CatalogUiState(), onCatalogAction: (CatalogAction)->Unit = {},
-    list: ListUiState = ListUiState(), onListAction: (ListAction)->Unit = {}) {
+    list: ListUiState = ListUiState(), onListAction: (ListAction)->Unit = {}, onOpenStore: (PlanStore)->Unit = {}) {
     if(state.listOpen) { ListContent(list,state,onListAction,onAction,modifier);return }
     if(state.catalogOpen) { CatalogContent(catalog,state,onCatalogAction,{onAction(PlanAction.Back)},modifier,onOpenList={onAction(PlanAction.OpenList)},
-        onAddCustom={onAction(PlanAction.OpenList);onListAction(ListAction.EditCustom(CustomItem(name=catalog.filter.query)))});return }
+        onAddCustom={onAction(PlanAction.OpenList);onListAction(ListAction.EditCustom(CustomItem(name=catalog.filter.query)))},onOpenStore=onOpenStore);return }
     BackHandler { onAction(PlanAction.Back) }
     val colors = MaterialTheme.colorScheme
     val number = when (state.step) { PlanStep.BUDGET -> 1; PlanStep.STORES -> 2; PlanStep.CATEGORIES -> 3; PlanStep.CLOSED, PlanStep.DETAIL -> 0 }
@@ -199,6 +199,7 @@ private fun StoreStep(state: PlanUiState, onAction: (PlanAction) -> Unit) {
     // Below the choices: branches load after them, and a row disappearing above would move a card from under the finger.
     ReferenceStatus(state, onAction)
     val own = state.branches.filter { it.private }
+    if (own.isEmpty() && !state.referencesLoading) PlanNotice("Hay mua ở chợ hoặc tạp hóa quen? Thêm cửa hàng của bạn ở tab Bản đồ, rồi chọn ở đây.")
     if (own.isNotEmpty()) {
         Text("Cửa hàng của bạn", style = MaterialTheme.typography.titleMedium)
         Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -302,8 +303,10 @@ private fun CategoryStep(state: PlanUiState, onAction: (PlanAction) -> Unit) {
     var categoryQuery by rememberSaveable { mutableStateOf("") }
     var expanded by rememberSaveable { mutableStateOf(listOf<String>()) }
     val selectedRetailers = state.draft.selections.mapNotNull { it.retailerId }.distinct()
+    // The User's own store may sell anything, so it opens every category.
+    val ownStore = state.draft.selections.any { it.retailerId == null }
     val availableCategories = state.categories.filter { category ->
-        category.id in state.draft.categoryIds || (category.status == "ACTIVE" && (category.retailerIds.isEmpty() || category.retailerIds.any { it in selectedRetailers }))
+        category.id in state.draft.categoryIds || (category.status == "ACTIVE" && (ownStore || category.retailerIds.isEmpty() || category.retailerIds.any { it in selectedRetailers }))
     }
     SearchField(categoryQuery, "Tìm nhóm hàng", !state.frozen) { categoryQuery = it }
     val matching = availableCategories.filter { it.name.matchesSearch(categoryQuery) }
@@ -313,7 +316,7 @@ private fun CategoryStep(state: PlanUiState, onAction: (PlanAction) -> Unit) {
     val groups = matching.groupBy { c -> c.retailerIds.firstOrNull { it in selectedRetailers } ?: if (c.retailerIds.isEmpty()) "" else "other" }
     for (key in selectedRetailers + listOf("", "other")) {
         val items = groups[key] ?: continue
-        val title = when (key) { "" -> "Nhóm hàng chung"; "other" -> "Đã chọn trước đó"; else -> state.retailers.firstOrNull { it.id == key }?.name ?: "Nơi mua đã chọn" }
+        val title = when (key) { "" -> "Nhóm hàng chung"; "other" -> if (ownStore) "Cho cửa hàng của bạn" else "Đã chọn trước đó"; else -> state.retailers.firstOrNull { it.id == key }?.name ?: "Nơi mua đã chọn" }
         val open = categoryQuery.isNotBlank() || key in expanded
         // Keep source order so a tapped chip never jumps; selections past the preview stay visible.
         val shown = if (open) items else items.filterIndexed { i, c -> i < CATEGORY_PREVIEW || c.id in state.draft.categoryIds }
@@ -411,7 +414,7 @@ private fun ColumnScope.ReuseReview(state: PlanUiState, reuse: ReuseState, onAct
                 if (candidates.size > 1) FlowRow(Modifier.padding(start = 48.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     candidates.forEach { offer ->
                         FilterChip(offer.ref.id == reuse.chosen[item.id], { onAction(PlanAction.ChooseOffer(item.id, offer.ref.id)) }, enabled = !reuse.accepting,
-                            label = { Text((state.retailers.firstOrNull { it.id == offer.retailerId }?.name ?: "Nơi mua") + " · " + (if (equivalent) "${offer.product?.name} · " else "") +
+                            label = { Text((state.placeNamed(offer.retailerId ?: offer.storeId) ?: "Nơi mua") + " · " + (if (equivalent) "${offer.product?.name} · " else "") +
                                 (offer.price?.let { planMoney(it.amount.toPlainString(), it.currency) } ?: "chưa có giá")) })
                     }
                 }
@@ -462,7 +465,7 @@ private fun PlanSummary(state: PlanUiState, onEdit: (() -> Unit)? = null, includ
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("Nơi mua đã chọn", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        state.draft.selections.forEach { selection -> Text("${state.placeName(selection)} · ${if (selection.storeId == null) "Cả chuỗi" else "Chi nhánh cụ thể"}",
+                        state.draft.selections.forEach { selection -> Text("${state.placeName(selection)} · ${if (selection.storeId == null) "Cả chuỗi" else if (selection.retailerId == null) "Cửa hàng của bạn" else "Chi nhánh cụ thể"}",
                             style = MaterialTheme.typography.bodyMedium) }
                     }
                 }

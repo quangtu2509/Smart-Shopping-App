@@ -380,13 +380,13 @@ private fun LazyListScope.finalized(view: ShoppingPlanView, references: PlanUiSt
     }
 }
 
-/** Items grouped by their offer's retailer; custom items (no offer) come last. */
+/** Items grouped by their offer's place (chain or own store); custom items (no offer) come last. */
 internal fun groups(items: List<ShoppingItem>): List<Pair<String?, List<ShoppingItem>>> =
-    items.groupBy { it.selectedPriceSnapshot?.retailerId }.toList().sortedBy { it.first == null }
+    items.groupBy { it.selectedPriceSnapshot?.let { o -> o.retailerId ?: o.storeId } }.toList().sortedBy { it.first == null }
 internal fun storeCount(view: ShoppingPlanView) = view.items.mapNotNull { it.selectedPriceSnapshot?.let { o -> o.storeId ?: o.retailerId } }.distinct().size
 internal fun itemName(item: ShoppingItem) = item.selectedPriceSnapshot?.product?.name ?: item.customName ?: "Sản phẩm"
 internal fun priorityLabel(value: String) = when (value) { "ESSENTIAL" -> "Thiết yếu"; "OPTIONAL" -> "Tùy chọn"; else -> "Nên mua" }
-private fun retailerLabel(id: String?, references: PlanUiState) = if (id == null) "Món tự thêm · chưa ghép sản phẩm" else references.retailers.firstOrNull { it.id == id }?.name ?: "Nơi mua đã chọn"
+private fun retailerLabel(id: String?, references: PlanUiState) = if (id == null) "Món tự thêm · chưa ghép sản phẩm" else references.placeNamed(id) ?: "Nơi mua đã chọn"
 private fun used(plan: ShoppingPlan): BigDecimal = plan.budgetSummary.selectedTotal.amount.divide(plan.budget.amount, 4, RoundingMode.HALF_UP)
 private fun percent(plan: ShoppingPlan) = used(plan).movePointRight(2).setScale(1, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString() + "%"
 private fun warningText(warning: ShoppingWarning, summary: BudgetSummary) = when (warning.code) {

@@ -51,6 +51,9 @@ class MapController(private val gateway: PlanGateway, private val scope: Corouti
 
     fun clear() { job?.cancel(); chainJob?.cancel(); addressJob?.cancel(); mutable.value = MapUiState() }
 
+    /** A Store the User just created or edited shows at once, without another search. */
+    fun saved(store: PlanStore) = mutable.update { if (it.opened) it.copy(stores = it.stores.filterNot { s -> s.id == store.id } + store, selected = store.id) else it }
+
     fun onAction(action: MapAction) {
         val s = state.value
         when (action) {
@@ -140,9 +143,7 @@ class MapController(private val gateway: PlanGateway, private val scope: Corouti
     private fun loadRetailers() {
         if (chainJob?.isActive == true) return
         chainJob = scope.launch { guarded({ e -> retry = ::loadRetailers; mutable.update { it.copy(error = message(e, "Chưa tải được danh sách chuỗi.")) } }) {
-            val all = mutableListOf<PlanReference>(); var cursor: String? = null
-            do { val page = gateway.planReferences("retailers", cursor); all += page.items; cursor = page.nextCursor } while (cursor != null)
-            currentCoroutineContext().ensureActive()
+            val all = gateway.allReferences("retailers"); currentCoroutineContext().ensureActive()
             mutable.update { it.copy(retailers = all.filter { r -> r.status == "ACTIVE" }, error = null) }
         } }
     }

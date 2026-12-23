@@ -30,6 +30,7 @@ class ShoppingData(private val db: Database, private val auth: AuthService, priv
         // A replay still has to pass current resource ownership, before looking at its cached response.
         if (request.path.startsWith("/plans/")) read.plan(parseId(request.path.split('/')[2]))
         if (request.path.startsWith("/shopping-sessions/")) read.sessionRow(parseId(request.path.split('/')[2]))
+        if (request.path.startsWith("/private-stores/")) read.store(request.path.split('/')[2])
         if (request.key.isBlank()) throw ApiFailure(400, "IDEMPOTENCY_KEY_REQUIRED")
         if (request.key.length > 200) invalid("Idempotency-Key", "TOO_LONG")
         val hash = Security().digest(canonical(buildJsonObject { put("body", request.body); put("query", request.query) }).toString())
@@ -69,6 +70,7 @@ class ShoppingData(private val db: Database, private val auth: AuthService, priv
 }
 
 internal const val OSM_STORE = "geoapify:"
+internal const val PRIVATE_STORE = "PRIVATE_STORE"
 internal fun parseId(value: String): UUID = try { UUID.fromString(value) } catch (_: IllegalArgumentException) { throw ApiFailure(404, "RESOURCE_NOT_FOUND") }
 internal data class PlanRow(val id: UUID, val version: Int, val revision: Int, val current: Int?, val currency: String, val budget: String,
     val maxStores: Int, val status: PlanStatus, val catalog: CatalogStatus, val created: String, val updated: String)
@@ -258,13 +260,15 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
         if (expected != null && p.version != expected) throw ApiFailure(409, "VERSION_CONFLICT", details = buildJsonObject { put("current_version", p.version) })
         if (p.status != PlanStatus.FINALIZED || p.current == null || (revision != null && p.current != revision)) throw ApiFailure(409, "INVALID_STATE")
         val snapshot = revision(planId, p.current)
-        val all = snapshot.allocations.mapNotNull { it.retailer_id ?: snapshot.stores.find { s -> s.id == it.store_id }?.retailer_id }.distinct()
+        val all = snapshot.allocations.mapNotNull { it.retailer_id ?: snapshot.stores.find { s -> s.id == it.store_id }?.retailer_id ?: it.store_id }.distinct()
         if (!all.containsAll(manual.keys)) invalid("manual_stops", "OUTSIDE_PLAN_CONTEXT")
         if (!all.containsAll(skipped)) invalid("skipped_retailer_ids", "OUTSIDE_PLAN_CONTEXT")
         if (manual.keys.any { it in skipped }) invalid("skipped_retailer_ids", "CHOSEN_AND_SKIPPED")
         val retailers = all - skipped
         if (retailers.isEmpty()) throw ApiFailure(422, "NO_ROUTE_STOPS")
         return retailers.map { id ->
+            // The User's own Store is where its owner put it now, not where it was when the Plan was finalized.
+            if (snapshot.stores.any { it.id == id && it.visibility == "PRIVATE" }) return@map privateTarget(id)
             val name = retailerName(id)
             val branch = snapshot.allocations.firstNotNullOfOrNull { a -> snapshot.stores.find { it.id == a.store_id && it.retailer_id == id && it.location != null } }
             val fixed = manual[id]?.let { com.toked.smartshopping.backend.map.StopCandidate(id, null, it.name ?: name, it.address, it.location,
@@ -273,6 +277,8 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
             com.toked.smartshopping.backend.map.StopTarget(id, name, fixed)
         }
     }
+    private fun privateTarget(id: String) = store(id).let { com.toked.smartshopping.backend.map.StopTarget(id, it.name, it.location?.let { point ->
+        com.toked.smartshopping.backend.map.StopCandidate(id, id, it.name, it.address, point, PRIVATE_STORE) }) }
     /** Active chains as search targets, in the caller's order. */
     internal fun mapTargets(ids: List<String>): List<com.toked.smartshopping.backend.map.StopTarget> {
         if (ids.size !in 1..3 || ids.distinct().size != ids.size) invalid("retailer_ids", "INVALID_SELECTION")
@@ -344,15 +350,15 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
     internal fun changeTargets(sessionId: UUID, expected: Int, proposalId: UUID): ChangeTargets {
         val s = openVersion(sessionRow(sessionId), expected)
         val proposal = liveProposal(sessionId, proposalId, s.version)
-        val added = proposal.retailer_id
+        val added = proposal.retailer_id ?: proposal.store_id
         val route = sessionRoute(sessionId)
         if (!proposal.route_recalculation_required || added == null || route == null) throw ApiFailure(409, "INVALID_STATE")
         val pending = sessionItems(sessionId).filter { it.status == ItemOutcome.PENDING }
-        fun stops(items: List<SessionItemSnapshot>) = items.map { it.retailer_id }.toSet().let { open -> route.stops.filter { it.retailer_id in open } }.map {
-            com.toked.smartshopping.backend.map.StopTarget(it.retailer_id, it.name, com.toked.smartshopping.backend.map.StopCandidate(it.retailer_id, it.store_id, it.name, it.address, it.location, it.source))
+        fun stops(items: List<SessionItemSnapshot>) = items.map { it.retailer_id ?: it.store_id }.toSet().let { open -> route.stops.filter { it.place in open } }.map {
+            com.toked.smartshopping.backend.map.StopTarget(it.place, it.name, com.toked.smartshopping.backend.map.StopCandidate(it.place, it.store_id, it.name, it.address, it.location, it.source))
         }
         val branch = selections(s.planId).firstOrNull { it.retailer_id == added }?.store_id?.let(::store)
-        val target = com.toked.smartshopping.backend.map.StopTarget(added, retailerName(added), branch?.location?.let {
+        val target = if (proposal.retailer_id == null) privateTarget(added) else com.toked.smartshopping.backend.map.StopTarget(added, retailerName(added), branch?.location?.let {
             com.toked.smartshopping.backend.map.StopCandidate(added, branch.id, branch.name, branch.address, it, "PLAN_STORE") })
         return ChangeTargets(stops(pending), stops(pending.filter { it.id != proposal.item_id }) + target, added)
     }
@@ -399,8 +405,8 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
         val unavailable = mutableListOf<String>(); val stale = mutableListOf<String>()
         val items = records.map { record ->
             val item = record.item; val snapshot = item.selected_price_snapshot
-            if (snapshot == null || snapshot.ref.kind != OfferKind.CATALOG) return@map item
-            val current = catalogOffer(snapshot.ref.id)
+            if (snapshot == null) return@map item
+            val current = if (snapshot.ref.kind == OfferKind.CATALOG) catalogOffer(snapshot.ref.id) else privateOffer(snapshot.ref.id, item.unit)
             val effective = when {
                 current == null -> { unavailable += item.id; snapshot }
                 current.version == snapshot.version || current.currency != p.currency -> snapshot
@@ -430,6 +436,12 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
         WHERE o.kind='CATALOG' AND o.id=? AND e.active""", offerId).use { s -> s.executeQuery().use { r ->
         if (r.next()) shoppingJson.decodeFromString<Offer>(r.getString(1)) else null
     } }
+    /** Only while the product is still sold in the unit the item was added with; hidden, deleted or re-unit products count as gone. */
+    private fun privateOffer(offerId: String, unit: String): Offer? = query(c, """SELECT o.payload FROM shopping_offers o JOIN shopping_store_products sp ON sp.id=o.store_product_id
+        JOIN shopping_stores s ON s.id=sp.store_id LEFT JOIN shopping_products p ON p.id=sp.product_id
+        WHERE o.kind='PRIVATE' AND o.id=? AND s.owner_id=? AND sp.status='ACTIVE' AND coalesce(p.payload->>'unit',sp.unit)=?""", offerId, owner, unit).use { s -> s.executeQuery().use { r ->
+        if (r.next()) shoppingJson.decodeFromString<Offer>(r.getString(1)) else null
+    } }
     fun revision(id: UUID, revision: Int): RevisionSnapshot {
         row(id)
         return query(c, "SELECT payload FROM shopping_plan_revisions WHERE plan_id=? AND revision=?", id, revision).use { s -> s.executeQuery().use { r ->
@@ -443,9 +455,29 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
             shoppingJson.decodeFromString<StoreSnapshot>(r.getString(1)).copy(can_edit = r.getObject("owner_id") == owner)
         }
     }
+    /** API-STORE-04 for the owner's own Store. Hidden (INACTIVE) products are listed too, so the owner can bring them back. */
+    internal fun privateCatalog(store: StoreSnapshot, category: String?, q: String?, limit: Int, cursor: String?): StoreCatalog {
+        pageLimit(limit); searchQuery(q)
+        val token = ShoppingCursor(listOf(owner.toString(), "store-products", store.id, store.version.toString(), category, q), cursor)
+        val rows = privateProducts(store, category, q, null, token.after, limit + 1)
+        return StoreCatalog(store, rows.take(limit), if (rows.size > limit) token.next(rows[limit - 1].id) else null,
+            if (rows.isEmpty()) CatalogStatus.EMPTY else CatalogStatus.READY, emptyList())
+    }
+    protected fun privateProducts(store: StoreSnapshot, category: String?, q: String?, id: String?, after: String?, limit: Int): List<StoreProduct> =
+        query(c, """SELECT sp.*,p.payload AS product_payload,o.payload AS offer_payload FROM shopping_store_products sp
+            LEFT JOIN shopping_products p ON p.id=sp.product_id LEFT JOIN shopping_offers o ON o.kind='PRIVATE' AND o.store_id=sp.store_id AND o.store_product_id=sp.id
+            WHERE sp.store_id=? AND (?::text IS NULL OR sp.category_id=?) AND (?::text IS NULL OR position(lower(?) in lower(coalesce(sp.custom_name,p.payload->>'name','')))>0)
+            AND (?::text IS NULL OR sp.id=?) AND (?::text IS NULL OR sp.id>?) ORDER BY sp.id LIMIT ?""", store.id, category, category, q, q, id, id, after, after, limit).use { s ->
+            s.executeQuery().use { r -> buildList { while (r.next()) {
+                val product = r.getString("product_payload")?.let { shoppingJson.decodeFromString<Product>(it) }
+                add(StoreProduct(r.getString("id"), store.id, r.getString("product_id"), r.getString("custom_name"), product?.name ?: r.getString("custom_name"), r.getString("category_id"),
+                    r.getBigDecimal("package_size")?.stripTrailingZeros()?.toPlainString(), r.getString("unit"), r.getString("status"),
+                    r.getString("offer_payload")?.let { shoppingJson.decodeFromString<Offer>(it).copy(product = product).expireAt(clock.instant()) }, store.version))
+            } } }
+        }
     internal fun selected(ref: OfferRef): SelectedOffer {
         return query(c, """SELECT o.*,p.payload AS product_payload,sp.custom_name AS private_name,sp.unit AS private_unit,
-            sp.quantity_step AS private_step,sp.category_id AS private_category,sp.product_id AS private_product
+            sp.quantity_step AS private_step,sp.category_id AS private_category,sp.product_id AS private_product,sp.status AS private_status
             FROM shopping_offers o LEFT JOIN shopping_products p ON p.id=o.product_id
             LEFT JOIN shopping_store_products sp ON sp.id=o.store_product_id AND sp.store_id=o.store_id
             WHERE o.kind=? AND o.id=? FOR SHARE OF o""", ref.kind.name, ref.id).use { s -> s.executeQuery().use { r ->
@@ -461,6 +493,7 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
                 OfferKind.PRIVATE -> {
                     if (store?.visibility != "PRIVATE" || !store.can_edit) throw ApiFailure(404, "RESOURCE_NOT_FOUND")
                     if (r.getString("private_product") != product?.id) invalid("offer_ref", "INVALID_STORE_PRODUCT")
+                    if (r.getString("private_status") != "ACTIVE") throw ApiFailure(409, "OFFER_UNAVAILABLE")
                 }
             }
             SelectedOffer(offer, product, store, r.getString("private_name"), product?.unit ?: r.getString("private_unit"),

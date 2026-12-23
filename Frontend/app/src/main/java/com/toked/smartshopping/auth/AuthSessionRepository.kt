@@ -83,6 +83,15 @@ class AuthSessionRepository(private val api: AuthGateway, private val store: Ses
     override suspend fun geocode(query: String, bias: GeoPoint?): List<AddressOption> = mutex.withLock { authorized { api.geocode(it, query, bias) } }
     override suspend fun mapStores(area: MapArea, retailerIds: List<String>): PlanStorePage = mutex.withLock { authorized { api.mapStores(it, area, retailerIds) } }
     override suspend fun nearestStores(start: GeoPoint, retailerIds: List<String>): List<NearestStore> = mutex.withLock { authorized { api.nearestStores(it, start, retailerIds) } }
+    override suspend fun addressAt(point: GeoPoint): AddressOption? = mutex.withLock { authorized { api.addressAt(it, point) } }
+    override suspend fun storeCatalog(storeId: String, query: String, cursor: String?): StoreCatalogPage = mutex.withLock { authorized { api.storeCatalog(it, storeId, query, cursor) } }
+    override suspend fun saveStore(storeId: String?, mutation: PlanMutation): PlanStore = mutex.withLock { authorized { api.saveStore(it, storeId, mutation) } }
+    override suspend fun saveStoreProduct(storeId: String, productId: String?, mutation: PlanMutation): StoreProductChange =
+        mutex.withLock { authorized { api.saveStoreProduct(it, storeId, productId, mutation) } }
+    override suspend fun setStoreOffer(storeId: String, productId: String, mutation: PlanMutation): StoreProductChange =
+        mutex.withLock { authorized { api.setStoreOffer(it, storeId, productId, mutation) } }
+    override suspend fun removeStoreProduct(storeId: String, productId: String, version: Int, offerOnly: Boolean): Int =
+        mutex.withLock { authorized { api.removeStoreProduct(it, storeId, productId, version, offerOnly) } }
     override suspend fun deleteTemplate(id: String, version: Int) = mutex.withLock { authorized { api.deleteTemplate(it, id, version) } }
 
     suspend fun revoke(id: String): Boolean = mutex.withLock {

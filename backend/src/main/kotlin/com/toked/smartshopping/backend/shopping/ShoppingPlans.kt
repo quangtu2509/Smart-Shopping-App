@@ -99,6 +99,47 @@ class ShoppingPlans(db: Database, auth: AuthService) {
     }
     private fun address(found: Address) = AddressResult(found.formatted, found.location, found.placeId, found.confidence)
     fun store(access: String, id: String): StoreSnapshot = data.read(access) { store(id) }
+    /** API-STORE-02. */
+    fun createStore(access: String, key: String?, body: JsonObject): MutationResult = data.mutate(access, MutationRequest("POST", "/private-stores", key.orEmpty(), body)) {
+        allowed(body, setOf("name", "location"), setOf("address", "confirm_duplicate"))
+        val confirm = body["confirm_duplicate"]?.let { (it as? JsonPrimitive)?.takeUnless { p -> p.isString }?.booleanOrNull ?: invalid("confirm_duplicate", "INVALID_BOOLEAN") } ?: false
+        val store = createPrivateStore(string(body["name"], "name"), optional(body, "address"), coordinate(body["location"], "location"), confirm)
+        MutationResult(201, shoppingJson.encodeToJsonElement(store), "/api/v1/stores/${store.id}")
+    }
+    /** API-STORE-03. */
+    fun changeStore(access: String, id: String, key: String?, body: JsonObject): MutationResult = data.mutate(access, MutationRequest("PATCH", "/private-stores/$id", key.orEmpty(), body)) {
+        allowed(body, setOf("expected_version"), setOf("name", "location", "address"))
+        MutationResult(200, shoppingJson.encodeToJsonElement(changePrivateStore(id, version(body), body["name"]?.let { string(it, "name") },
+            body["location"]?.let { coordinate(it, "location") }, optional(body, "address"), "address" in body)))
+    }
+    /** API-STORE-05. */
+    fun addStoreProduct(access: String, id: String, key: String?, body: JsonObject): MutationResult = data.mutate(access, MutationRequest("POST", "/private-stores/$id/products", key.orEmpty(), body)) {
+        allowed(body, setOf("expected_version", "category_id", "unit"), setOf("product_id", "custom_name", "package_size"))
+        MutationResult(201, shoppingJson.encodeToJsonElement(addStoreProduct(id, version(body), optional(body, "product_id"), optional(body, "custom_name"),
+            string(body["category_id"], "category_id"), optional(body, "package_size"), string(body["unit"], "unit"))))
+    }
+    /** API-STORE-06. */
+    fun changeStoreProduct(access: String, id: String, productId: String, key: String?, body: JsonObject): MutationResult = data.mutate(access,
+        MutationRequest("PATCH", "/private-stores/$id/products/$productId", key.orEmpty(), body)) {
+        allowed(body, setOf("expected_version"), setOf("custom_name", "category_id", "package_size", "unit", "status"))
+        fun text(field: String) = body[field]?.let { string(it, field) }
+        MutationResult(200, shoppingJson.encodeToJsonElement(changeStoreProduct(id, productId, version(body), text("custom_name"), text("category_id"),
+            optional(body, "package_size"), "package_size" in body, text("unit"), text("status"))))
+    }
+    /** API-STORE-07. */
+    fun setStoreOffer(access: String, id: String, productId: String, key: String?, body: JsonObject): MutationResult = data.mutate(access,
+        MutationRequest("PUT", "/private-stores/$id/products/$productId/offer", key.orEmpty(), body)) {
+        allowed(body, setOf("expected_version", "price", "currency", "observed_at", "stock_status"))
+        val stock = string(body["stock_status"], "stock_status").let { s -> StockStatus.entries.firstOrNull { it.name == s } ?: invalid("stock_status", "INVALID_ENUM") }
+        MutationResult(200, shoppingJson.encodeToJsonElement(setStoreOffer(id, productId, version(body), string(body["price"], "price"), string(body["currency"], "currency"),
+            string(body["observed_at"], "observed_at"), stock)))
+    }
+    /** API-STORE-08, or API-STORE-09 with `offerOnly`. */
+    fun removeStoreProduct(access: String, id: String, productId: String, key: String?, expected: String?, offerOnly: Boolean): MutationResult = data.mutate(access,
+        MutationRequest("DELETE", "/private-stores/$id/products/$productId" + if (offerOnly) "/offer" else "", key.orEmpty(), JsonNull, buildJsonObject { put("expected_version", expected) })) {
+        val version = expected?.toIntOrNull()?.takeIf { it > 0 } ?: invalid("expected_version", "INVALID_INTEGER")
+        MutationResult(200, if (offerOnly) shoppingJson.encodeToJsonElement(removeStoreOffer(id, productId, version)) else shoppingJson.encodeToJsonElement(removeStoreProduct(id, productId, version)))
+    }
 
     fun create(access: String, key: String?, body: JsonObject): MutationResult = data.mutate(access,
         MutationRequest("POST", "/plans", key.orEmpty(), body)) {
@@ -370,6 +411,7 @@ class ShoppingPlans(db: Database, auth: AuthService) {
     }
     private fun string(value: JsonElement?, field: String): String =
         (value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: invalid(field, "INVALID_STRING")
+    private fun optional(body: JsonObject, field: String): String? = body[field]?.takeUnless { it == JsonNull }?.let { string(it, field) }
     private fun selections(value: JsonElement?): List<Selection> {
         val array = value as? JsonArray ?: invalid("selections", "INVALID_ARRAY")
         if (array.size > 3) invalid("selections", "STORE_LIMIT_EXCEEDED")

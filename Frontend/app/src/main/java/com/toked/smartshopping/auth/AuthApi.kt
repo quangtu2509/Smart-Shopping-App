@@ -86,6 +86,12 @@ interface AuthGateway {
     suspend fun geocode(accessToken: String, query: String, bias: GeoPoint?): List<AddressOption> = throw AuthFailure.Unconfigured()
     suspend fun mapStores(accessToken: String, area: MapArea, retailerIds: List<String>): PlanStorePage = throw AuthFailure.Unconfigured()
     suspend fun nearestStores(accessToken: String, start: GeoPoint, retailerIds: List<String>): List<NearestStore> = throw AuthFailure.Unconfigured()
+    suspend fun addressAt(accessToken: String, point: GeoPoint): AddressOption? = throw AuthFailure.Unconfigured()
+    suspend fun storeCatalog(accessToken: String, storeId: String, query: String, cursor: String?): StoreCatalogPage = throw AuthFailure.Unconfigured()
+    suspend fun saveStore(accessToken: String, storeId: String?, mutation: PlanMutation): PlanStore = throw AuthFailure.Unconfigured()
+    suspend fun saveStoreProduct(accessToken: String, storeId: String, productId: String?, mutation: PlanMutation): StoreProductChange = throw AuthFailure.Unconfigured()
+    suspend fun setStoreOffer(accessToken: String, storeId: String, productId: String, mutation: PlanMutation): StoreProductChange = throw AuthFailure.Unconfigured()
+    suspend fun removeStoreProduct(accessToken: String, storeId: String, productId: String, version: Int, offerOnly: Boolean): Int = throw AuthFailure.Unconfigured()
     suspend fun shoppingProfile(accessToken: String): ShoppingProfile = throw AuthFailure.Unconfigured()
     suspend fun saveShoppingProfile(accessToken: String, patch: ProfilePatch): ShoppingProfile = throw AuthFailure.Unconfigured()
     suspend fun references(accessToken: String, kind: String, cursor: String? = null): ReferencePage = throw AuthFailure.Unconfigured()
@@ -310,6 +316,22 @@ class AuthApi(baseUrl: String, allowLocalHttp: Boolean = false) : AuthGateway {
             "retailer_ids" to retailerIds.takeIf { it.isNotEmpty() }?.joinToString(","), "limit" to "100")))
     override suspend fun nearestStores(accessToken: String, start: GeoPoint, retailerIds: List<String>): List<NearestStore> = PlanDecoders.nearest(
         request("map/nearest-stores", "POST", JSONObject().put("start_location", point(start)).put("retailer_ids", org.json.JSONArray(retailerIds)).toString(), accessToken))
+    override suspend fun addressAt(accessToken: String, point: GeoPoint): AddressOption? = PlanDecoders.address(
+        request("map/reverse-geocode", "POST", JSONObject().put("location", point(point)).toString(), accessToken))
+    override suspend fun storeCatalog(accessToken: String, storeId: String, query: String, cursor: String?): StoreCatalogPage = PlanDecoders.storeCatalog(
+        request("stores", accessToken = accessToken, segments = listOf(storeId, "catalog"),
+            query = mapOf("q" to query.takeIf { it.isNotBlank() }, "limit" to "50", "cursor" to cursor)))
+    override suspend fun saveStore(accessToken: String, storeId: String?, mutation: PlanMutation): PlanStore = PlanDecoders.store(
+        request("private-stores", if (storeId == null) "POST" else "PATCH", mutation.body, accessToken, expected = if (storeId == null) 201 else 200,
+            segment = storeId, idempotencyKey = mutation.key))
+    override suspend fun saveStoreProduct(accessToken: String, storeId: String, productId: String?, mutation: PlanMutation): StoreProductChange = PlanDecoders.storeProductChange(
+        request("private-stores", if (productId == null) "POST" else "PATCH", mutation.body, accessToken, expected = if (productId == null) 201 else 200,
+            segments = listOfNotNull(storeId, "products", productId), idempotencyKey = mutation.key))
+    override suspend fun setStoreOffer(accessToken: String, storeId: String, productId: String, mutation: PlanMutation): StoreProductChange = PlanDecoders.storeProductChange(
+        request("private-stores", "PUT", mutation.body, accessToken, segments = listOf(storeId, "products", productId, "offer"), idempotencyKey = mutation.key))
+    override suspend fun removeStoreProduct(accessToken: String, storeId: String, productId: String, version: Int, offerOnly: Boolean): Int = PlanDecoders.storeVersion(
+        request("private-stores", "DELETE", accessToken = accessToken, segments = listOfNotNull(storeId, "products", productId, "offer".takeIf { offerOnly }),
+            idempotencyKey = java.util.UUID.randomUUID().toString(), query = mapOf("expected_version" to version.toString())))
     override suspend fun deleteTemplate(accessToken: String, id: String, version: Int) {
         request("templates", "DELETE", accessToken = accessToken, expected = 204, segment = id,
             idempotencyKey = java.util.UUID.randomUUID().toString(), query = mapOf("expected_version" to version.toString()))
@@ -375,7 +397,7 @@ class AuthApi(baseUrl: String, allowLocalHttp: Boolean = false) : AuthGateway {
                 fields[it.optString("field")] = it.optString("code")
             }
         }
-        val details = error?.optJSONObject("details")?.let { d -> d.keys().asSequence().mapNotNull { key -> (d.opt(key) as? String)?.let { key to it } }.toMap() }
+        val details = error?.optJSONObject("details")?.let { d -> d.keys().asSequence().filterNot(d::isNull).associateWith { d.get(it).toString() } }
         return AuthFailure.Http(response.code, error?.optString("code").orEmpty(), fields,
             response.header("Retry-After")?.toIntOrNull()?.coerceIn(1, 3600), details ?: emptyMap())
     }
