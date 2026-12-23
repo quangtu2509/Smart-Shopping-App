@@ -13,7 +13,12 @@ import java.util.Locale
 data class PlanReference(val id: String, val name: String, val status: String, val retailerIds:List<String> = emptyList())
 data class PlanReferencePage(val items: List<PlanReference>, val nextCursor: String?)
 data class PlanPage(val items: List<ShoppingPlan>, val nextCursor: String?)
-data class PlanStore(val id: String, val retailerId: String?, val name: String, val address: String?, val private: Boolean)
+data class PlanStore(val id: String, val retailerId: String?, val name: String, val address: String?, val private: Boolean,
+    /** null for a chain branch whose source publishes no coordinates. */
+    val location: GeoPoint? = null, val version: Int = 1)
+/** API-MAP-04: `kind` ROUTED has road distance and time, STRAIGHT_LINE only a straight distance, UNAVAILABLE has no store. */
+data class NearestStore(val retailerId: String, val store: PlanStore?, val meters: Double?, val seconds: Double?, val kind: String)
+data class AddressOption(val label: String, val location: GeoPoint)
 data class PlanStorePage(val items: List<PlanStore>, val nextCursor: String?, val warnings: List<String>, val attribution: List<String>)
 data class PlanMutation(val key: String, val body: String, val planId: String? = null)
 
@@ -31,7 +36,6 @@ interface PlanGateway : CatalogGateway {
     suspend fun plan(id: String): ShoppingPlanView
     suspend fun savePlan(mutation: PlanMutation): ShoppingPlanView
     suspend fun deletePlan(id: String, version: Int): Unit = throw AuthFailure.Unconfigured()
-    suspend fun changeItem(planId: String, itemId: String, mutation: PlanMutation): ShoppingPlanView = throw AuthFailure.Unconfigured()
     suspend fun removeItem(planId: String, itemId: String, version: Int, confirmEssential: Boolean): ShoppingPlanView = throw AuthFailure.Unconfigured()
     suspend fun reviewPlan(planId: String, version: Int): FinalizationReview = throw AuthFailure.Unconfigured()
     suspend fun finalizePlan(planId: String, mutation: PlanMutation): Unit = throw AuthFailure.Unconfigured()
@@ -57,6 +61,10 @@ interface PlanGateway : CatalogGateway {
     suspend fun createRoute(planId: String, mutation: PlanMutation): RouteRun = throw AuthFailure.Unconfigured()
     /** Branches of each retailer near `start` (read-only); `radius` is 10000 or the wider 25000. */
     suspend fun routeCandidates(planId: String, start: GeoPoint, radius: Int): RouteCandidates = throw AuthFailure.Unconfigured()
+    /** API-MAP-01/03/04: exploring without a Plan. */
+    suspend fun geocode(query: String, bias: GeoPoint?): List<AddressOption> = throw AuthFailure.Unconfigured()
+    suspend fun mapStores(area: MapArea, retailerIds: List<String>): PlanStorePage = throw AuthFailure.Unconfigured()
+    suspend fun nearestStores(start: GeoPoint, retailerIds: List<String>): List<NearestStore> = throw AuthFailure.Unconfigured()
 }
 
 /** API-FINAL-01: `view` holds the items and server totals with current catalog prices applied. */
@@ -132,7 +140,17 @@ internal object PlanDecoders {
     }
     fun store(raw: String): PlanStore = decode { storeObject(data(raw)) }
     private fun storeObject(s: JSONObject) = PlanStore(s.getString("id"), if (s.isNull("retailer_id")) null else s.getString("retailer_id"),
-        s.getString("name"), if (s.isNull("address")) null else s.getString("address"), s.getString("visibility") == "PRIVATE")
+        s.getString("name"), if (s.isNull("address")) null else s.getString("address"), s.getString("visibility") == "PRIVATE",
+        if (s.isNull("location")) null else ShoppingContracts.point(s.getJSONObject("location")), s.optInt("version", 1))
+    fun addresses(raw: String): List<AddressOption> = decode { items(data(raw).put("items", data(raw).getJSONArray("results"))) { a ->
+        val point = ShoppingContracts.point(a.getJSONObject("location"))
+        AddressOption(if (a.isNull("formatted_address")) "%.5f, %.5f".format(Locale.ROOT, point.latitude, point.longitude) else a.getString("formatted_address"), point)
+    } }
+    fun nearest(raw: String): List<NearestStore> = decode { items(data(raw).put("items", data(raw).getJSONArray("retailer_results"))) { n ->
+        fun number(field: String) = if (n.isNull(field)) null else n.getDouble(field)
+        NearestStore(n.getString("retailer_id"), if (n.isNull("store")) null else storeObject(n.getJSONObject("store")), number("distance_meters"), number("duration_seconds"),
+            n.getString("estimate_kind").also { require(it in setOf("ROUTED", "STRAIGHT_LINE", "UNAVAILABLE")) }).also { require((it.store == null) == (it.kind == "UNAVAILABLE")) }
+    } }
     fun stores(raw: String): PlanStorePage = decode {
         val d = data(raw); val m = d.getJSONObject("map"); val a = m.getJSONArray("stores")
         require(m.getString("status") in setOf("READY", "PARTIAL", "EMPTY"))

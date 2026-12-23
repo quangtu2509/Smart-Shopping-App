@@ -41,6 +41,7 @@ data class SessionItem(val id: String, val name: String, val retailerId: String?
 data class ShoppingSession(val id: String, val version: Int, val planId: String, val status: String, val items: List<SessionItem>,
     val budget: BudgetSummary, val purchasedTotal: Money, val purchasedComplete: Boolean, val historyId: String?, val route: ShoppingRoute? = null)
 data class GeoPoint(val latitude: Double, val longitude: Double)
+data class MapArea(val west: Double, val south: Double, val east: Double, val north: Double)
 /** ROUTE-01 stop; `source` MANUAL means the User placed it because no branch was found. Times are estimates. */
 data class RouteStop(val id: String, val sequence: Int, val retailerId: String, val name: String, val address: String?, val location: GeoPoint,
     val source: String, val legMeters: Double, val legSeconds: Double)
@@ -127,7 +128,7 @@ object ShoppingContracts {
             summary(budget,currency),money(json,"purchased_total",currency),flag(json,"purchased_total_complete"),optional(json,"history_id"),
             if (json.isNull("active_route")) null else route(json.getJSONObject("active_route")))
     }
-    private fun point(o: JSONObject) = GeoPoint(o.getDouble("latitude").also { require(it in -90.0..90.0) }, o.getDouble("longitude").also { require(it in -180.0..180.0) })
+    internal fun point(o: JSONObject) = GeoPoint(o.getDouble("latitude").also { require(it in -90.0..90.0) }, o.getDouble("longitude").also { require(it in -180.0..180.0) })
     internal fun routeCandidates(json: JSONObject) = RouteCandidates(array(json,"retailers") { r ->
         RetailerBranches(text(r,"retailer_id"),text(r,"name"),array(r,"candidates") { c ->
             BranchCandidate(optional(c,"place_id"),text(c,"name"),optional(c,"address"),point(c.getJSONObject("location")),

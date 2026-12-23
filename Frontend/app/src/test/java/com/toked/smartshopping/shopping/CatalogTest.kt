@@ -44,6 +44,8 @@ class CatalogControllerTest {
         override suspend fun addItem(planId: String,mutation: PlanMutation): ShoppingPlanView {
             adds+=mutation;addFailure?.let {throw it};view=view.copy(plan=view.plan.copy(version=view.plan.version+1));return view
         }
+        val changes=mutableListOf<Pair<String,PlanMutation>>()
+        override suspend fun changeItem(planId: String,itemId: String,mutation: PlanMutation): ShoppingPlanView {changes+=itemId to mutation;return view}
         override suspend fun planMaxStores()=3
         override suspend fun planReferences(kind: String,cursor: String?)=PlanReferencePage(emptyList(),null)
         override suspend fun planStores(retailerId: String?,query: String,cursor: String?)=PlanStorePage(emptyList(),null,emptyList(),emptyList())
@@ -120,6 +122,23 @@ class CatalogControllerTest {
         assertEquals("Sản phẩm này đã có trong danh sách.",c.state.value.message);assertNull(c.state.value.error)
         g.addFailure=AuthFailure.Http(409,"PRICE_CHANGED",emptyMap(),null);c.onAction(CatalogAction.Add(offer))
         assertNotNull(c.state.value.error);assertNull(c.state.value.adding)
+    }
+    /** LIST-01: a product already in the List raises that item only after the User agrees, both from the card and from a late 409. */
+    @Test fun addedProductAsksBeforeRaisingItsQuantity()=runTest {
+        val g=Gateway();val offer=g.page.items.single()
+        val item=ShoppingItem("i1",offer.product!!.id,null,offer.ref,Quantity.parse("2"),"gói","RECOMMENDED",offer,null)
+        val c=controller(g);c.open(g.view)
+        g.view=g.view.copy(items=listOf(item));c.sync(g.view)
+        c.onAction(CatalogAction.Add(offer));assertTrue(g.adds.isEmpty())
+        val to=(item.quantity.decimal()+offer.product!!.quantityStep.decimal()).stripTrailingZeros().toPlainString()
+        assertEquals(RaiseItem(item,to),c.state.value.raise)
+        c.onAction(CatalogAction.CancelRaise);assertNull(c.state.value.raise);assertTrue(g.changes.isEmpty())
+        c.onAction(CatalogAction.Add(offer));c.onAction(CatalogAction.ConfirmRaise)
+        assertEquals("i1",g.changes.single().first);assertEquals(to,JSONObject(g.changes.single().second.body).getString("quantity"))
+        assertNull(c.state.value.adding);assertNull(c.state.value.error)
+        val twin=catalogOffer("offer-2").let {it.copy(product=it.product!!.copy(id="other"))}
+        g.addFailure=AuthFailure.Http(409,"DUPLICATE_ITEM",emptyMap(),null,mapOf("item_id" to "i1"));c.onAction(CatalogAction.Add(twin))
+        assertEquals(1,g.adds.size);assertEquals("i1",c.state.value.raise?.item?.id)
     }
     @Test fun salePercentNeedsBothKnownPricesAndARealDiscount() {
         assertEquals(20,salePercent(catalogOffer(price="80000",listPrice="100000")))

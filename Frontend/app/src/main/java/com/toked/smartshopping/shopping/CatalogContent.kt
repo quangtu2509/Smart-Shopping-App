@@ -21,6 +21,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
@@ -162,6 +164,14 @@ fun CatalogContent(state: CatalogUiState, references: PlanUiState, onAction: (Ca
             }
         }
     }
+    state.raise?.let { raise ->
+        val item=raise.item;val offer=item.selectedPriceSnapshot
+        AlertDialog(onDismissRequest={onAction(CatalogAction.CancelRaise)},title={Text("Món này đã có trong danh sách")},
+            text={ Text("${offer?.product?.name ?: item.customName.orEmpty()} đang có ${item.quantity.value} ${item.unit}"+
+                (offer?.let { " từ ${retailerName(it.retailerId,references)}, ${catalogPrice(it)}" } ?: "")+". Tăng lên ${raise.to} và giữ nơi mua, giá đã chọn?") },
+            dismissButton={TextButton({onAction(CatalogAction.CancelRaise)}) {Text("Không")}},
+            confirmButton={TextButton({onAction(CatalogAction.ConfirmRaise)}) {Text("Tăng lên ${raise.to}")}})
+    }
     if(state.filtersOpen) AlertDialog(onDismissRequest={onAction(CatalogAction.Filters(false))},title={Text("Bộ lọc sản phẩm")},text={
         Column(Modifier.heightIn(max=480.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Text("Sắp xếp",style=MaterialTheme.typography.titleMedium)
@@ -203,7 +213,7 @@ fun CatalogContent(state: CatalogUiState, references: PlanUiState, onAction: (Ca
 }
 @Composable private fun AddButton(name: String,added: Boolean,adding: Boolean,enabled: Boolean,onAdd: ()->Unit) = when {
     adding -> CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp))
-    added -> Icon(painterResource(R.drawable.ic_auth_check),"Đã thêm $name vào danh sách",Modifier.padding(12.dp).size(24.dp),tint=MaterialTheme.colorScheme.primary)
+    added -> IconButton(onAdd,Modifier.semantics { onClick("Tăng số lượng",null) },enabled=enabled) { Icon(painterResource(R.drawable.ic_auth_check),"Đã thêm $name vào danh sách",Modifier.size(24.dp),tint=MaterialTheme.colorScheme.primary) }
     else -> FilledTonalIconButton(onAdd,enabled=enabled) { Icon(painterResource(R.drawable.ic_cart_add),"Thêm $name vào giỏ hàng",Modifier.size(22.dp)) }
 }
 /** COMPARE-01: one product across chains, best usable price first (server order). Every offer keeps its own full name for checking. */

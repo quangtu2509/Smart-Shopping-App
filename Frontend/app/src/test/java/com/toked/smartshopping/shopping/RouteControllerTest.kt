@@ -182,6 +182,7 @@ class RouteControllerTest {
         val url = googleMapsDirectionsUrl(route().copy(stops = listOf(second, stop)))
         assertEquals("https://www.google.com/maps/dir/?api=1&destination=10.8,106.65&waypoints=10.77,106.7&travelmode=two-wheeler", url)
         assertEquals("https://www.google.com/maps/dir/?api=1&destination=10.77,106.7&travelmode=two-wheeler", googleMapsDirectionsUrl(route()))
+        assertEquals("one store when the route failed", "https://www.google.com/maps/dir/?api=1&destination=10.8,106.65&travelmode=two-wheeler", googleMapsDirectionsUrl(listOf(second.location)))
     }
 
     @Test fun locationAsksFusedFirstThenFallsBackWithoutDisabledProviders() {

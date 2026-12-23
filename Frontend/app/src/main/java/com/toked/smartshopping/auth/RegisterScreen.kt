@@ -32,6 +32,7 @@ fun RegisterScreen(viewModel: RegisterViewModel, modifier: Modifier = Modifier) 
     val session by viewModel.plans.session.state.collectAsStateWithLifecycle()
     val picker by viewModel.plans.session.picker.state.collectAsStateWithLifecycle()
     val route by viewModel.plans.route.state.collectAsStateWithLifecycle()
+    val map by viewModel.plans.map.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -68,7 +69,8 @@ fun RegisterScreen(viewModel: RegisterViewModel, modifier: Modifier = Modifier) 
         plans = plans, onPlanAction = viewModel.plans::onAction, catalog = catalog, onCatalogAction = viewModel.plans.catalog::onAction,
         list = list, onListAction = viewModel.plans.list::onAction,
         session = session, onSessionAction = viewModel.plans.session::onAction, picker = picker, onPickerAction = viewModel.plans.session.picker::onAction,
-        route = route, onRouteAction = viewModel.plans.route::onAction)
+        route = route, onRouteAction = viewModel.plans.route::onAction,
+        map = map, onMapAction = viewModel.plans.map::onAction)
 }
 
 @Composable
@@ -109,6 +111,8 @@ fun AuthContent(
     onPickerAction: (CatalogAction)->Unit = {},
     route: RouteUiState = RouteUiState(),
     onRouteAction: (RouteAction)->Unit = {},
+    map: MapUiState = MapUiState(),
+    onMapAction: (MapAction)->Unit = {},
 ) {
     if (state.page == AuthPage.ONBOARDING) {
         ShoppingProfileContent(state.profile, onProfileEdit, onProfileSelect, onProfileSave, onSkip,
@@ -137,6 +141,7 @@ fun AuthContent(
                 modifier = modifier,
                 plans = plans, onPlanAction = onPlanAction,
                 session = session, onSessionAction = onSessionAction,
+                map = map, onMapAction = onMapAction,
             )
         }
         return

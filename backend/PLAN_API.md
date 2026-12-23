@@ -16,7 +16,15 @@ Các route đều cần bearer. Mọi POST/PATCH Plan cần Idempotency-Key, own
 
 Selection cả chuỗi không được lặp cùng các chi nhánh của chuỗi đó. Store public chuỗi phải đúng retailer; private chỉ owner và có thể retailer_id null. Đổi context đánh dấu catalog FAILED và invalidate kết quả/revision phụ thuộc; response PLAN_CONTEXT_CHANGED nhắc review các món. Item không bị xóa. Budget/tổng dùng BigDecimal và MoneyRules, không qua float.
 
-Map lookup hiện chỉ truy vấn Store đã lưu, không gọi Geoapify/Places/nearest-store. Có dữ liệu trả PARTIAL, không có trả EMPTY, luôn có warning PLACES_NOT_CONNECTED. API-MAP-04, geocoding, tile/GPS và phần provider của MAP-03 chưa triển khai. Không nhận provider Place ID như Store nội bộ. Không thay trạng thái triển khai toàn bộ task Map vì phần đọc Store này.
+`GET /map/stores` gọi thêm Geoapify Places khi trang đầu có cả `bbox` và `retailer_ids`: chi nhánh tìm được lưu thành Store PUBLIC nguồn OSM, ID `geoapify:<place_id>`; đã có chi nhánh cùng chuỗi trong 100 m thì dùng lại. Khung có bán kính trên 25 km trả dữ liệu đã lưu kèm `AREA_TOO_LARGE`; provider lỗi trả dữ liệu đã lưu kèm `MAP_PROVIDER_UNAVAILABLE`. Không có `bbox` hoặc `retailer_ids` thì chỉ đọc Store đã lưu; danh sách không có `bbox` bỏ qua các chi nhánh `geoapify:`.
+
+| API | Thành công | Hành vi |
+|---|---|---|
+| POST `/api/v1/map/nearest-stores` | 200 | `{start_location, retailer_ids 1–3}`; mỗi chuỗi một chi nhánh, tìm 10 km rồi 25 km. `estimate_kind`: ROUTED, STRAIGHT_LINE (matrix lỗi, không có thời gian) hoặc UNAVAILABLE (`store=null`). |
+| POST `/api/v1/map/geocode` | 200 | `{query, bias?}`; không tìm thấy trả `results: []`. Địa chỉ không được lưu hay ghi log. |
+| POST `/api/v1/map/reverse-geocode` | 200 | `{location}`; `result` có thể null. |
+
+Chưa cấu hình khóa trả 503 `MAP_PROVIDER_UNCONFIGURED`, provider lỗi trả 503 `MAP_PROVIDER_UNAVAILABLE`.
 
 ## Request mẫu
 

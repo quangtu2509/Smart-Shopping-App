@@ -8,7 +8,16 @@ data class StopCandidate(val retailerId: String, val storeId: String?, val name:
     val distanceMeters: Double? = null)
 data class PlannedStop(val candidate: StopCandidate, val leg: Leg)
 data class PlannedRoute(val stops: List<PlannedStop>, val line: RouteLine, val missingRetailerIds: List<String>)
+/** MAP-02. `leg` is null when no road time is known; `distanceMeters` is then a straight line and must be labelled so. */
+data class NearestStop(val candidate: StopCandidate, val leg: Leg?, val distanceMeters: Double)
 class RouteUnavailable(val code: String, val missingRetailerIds: List<String>) : RuntimeException(code)
+
+/** Straight-line metres (haversine). */
+internal fun Coordinate.metersTo(other: Coordinate): Double {
+    val lat = Math.toRadians(other.latitude - latitude) / 2; val lon = Math.toRadians(other.longitude - longitude) / 2
+    val h = Math.sin(lat).let { it * it } + Math.cos(Math.toRadians(latitude)) * Math.cos(Math.toRadians(other.latitude)) * Math.sin(lon).let { it * it }
+    return 2 * 6_371_000 * Math.asin(Math.sqrt(h))
+}
 
 /**
  * ROUTE-01 (ADR-0004, BR-73–79A): pick one branch per retailer and the visiting order with the smallest estimated time from the
@@ -23,6 +32,20 @@ class RoutePlanner(private val provider: MapProvider, private val mode: String =
             target.fixed?.let(::listOf) ?: provider.places(target.name, start, radius, perRetailer)
                 .map { StopCandidate(target.retailerId, null, it.name, it.address, it.location, "GEOAPIFY:${it.id}", it.distanceMeters) }
         }
+
+    /** MAP-02 (BR-69): each retailer's branch with the shortest road time, searched wider (25 km) only when 10 km has none. */
+    suspend fun nearest(start: Coordinate, targets: List<StopTarget>): List<NearestStop?> {
+        require(targets.size in 1..3)
+        val options = targets.map { target -> candidates(start, listOf(target)).single().ifEmpty { candidates(start, listOf(target), 25_000).single() } }
+        val points = options.flatten()
+        if (points.isEmpty()) return options.map { null }
+        val legs = try { provider.matrix(listOf(start), points.map { it.location }, mode).single() }
+            catch (_: com.toked.smartshopping.backend.catalog.ProviderFailure) { points.map { null } }
+        return options.map { group ->
+            group.mapNotNull { stop -> legs[points.indexOf(stop)]?.let { NearestStop(stop, it, it.distanceMeters) } }.minByOrNull { it.leg!!.durationSeconds }
+                ?: group.map { NearestStop(it, null, start.metersTo(it.location)) }.minByOrNull { it.distanceMeters }
+        }
+    }
 
     suspend fun plan(start: Coordinate, targets: List<StopTarget>): PlannedRoute {
         require(targets.size in 1..3)

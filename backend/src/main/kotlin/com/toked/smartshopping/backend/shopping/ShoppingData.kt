@@ -1,6 +1,7 @@
 package com.toked.smartshopping.backend.shopping
 
 import com.toked.smartshopping.backend.*
+import com.toked.smartshopping.backend.map.metersTo
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import java.sql.Connection
@@ -67,6 +68,7 @@ class ShoppingData(private val db: Database, private val auth: AuthService, priv
     }
 }
 
+internal const val OSM_STORE = "geoapify:"
 internal fun parseId(value: String): UUID = try { UUID.fromString(value) } catch (_: IllegalArgumentException) { throw ApiFailure(404, "RESOURCE_NOT_FOUND") }
 internal data class PlanRow(val id: UUID, val version: Int, val revision: Int, val current: Int?, val currency: String, val budget: String,
     val maxStores: Int, val status: PlanStatus, val catalog: CatalogStatus, val created: String, val updated: String)
@@ -271,6 +273,27 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
             com.toked.smartshopping.backend.map.StopTarget(id, name, fixed)
         }
     }
+    /** Active chains as search targets, in the caller's order. */
+    internal fun mapTargets(ids: List<String>): List<com.toked.smartshopping.backend.map.StopTarget> {
+        if (ids.size !in 1..3 || ids.distinct().size != ids.size) invalid("retailer_ids", "INVALID_SELECTION")
+        return ids.map { id -> query(c, "SELECT name FROM shopping_retailers WHERE id=? AND status='ACTIVE'", id).use { s -> s.executeQuery().use { r ->
+            if (r.next()) com.toked.smartshopping.backend.map.StopTarget(id, r.getString(1)) else invalid("retailer_ids", "UNKNOWN_REFERENCE")
+        } } }
+    }
+    /**
+     * Gives OSM branches found through Places a Store ID of ours, so they can be opened, shopped and routed to. A branch of the same
+     * chain within 100 m is the same shop (provider place ids can change).
+     */
+    internal fun branchStores(retailerId: String, found: List<Pair<String, StoreSnapshot>>): List<StoreSnapshot> {
+        val known = query(c, "SELECT payload FROM shopping_stores WHERE retailer_id=? AND visibility='PUBLIC' AND jsonb_typeof(payload->'location')='object'", retailerId).use { s ->
+            s.executeQuery().use { r -> buildList { while (r.next()) add(shoppingJson.decodeFromString<StoreSnapshot>(r.getString(1))) } } }.toMutableList()
+        return found.map { (placeId, place) ->
+            known.firstOrNull { it.location!!.metersTo(place.location!!) <= 100 } ?: place.copy(id = "$OSM_STORE$placeId", retailer_id = retailerId).also {
+                execute(c, "INSERT INTO shopping_stores(id,retailer_id,visibility,payload) VALUES (?,?,'PUBLIC',?::jsonb) ON CONFLICT(id) DO NOTHING", it.id, retailerId, shoppingJson.encodeToString(it))
+                known += it
+            }
+        }
+    }
     private fun retailerName(id: String) = query(c, "SELECT name FROM shopping_retailers WHERE id=?", id).use { s -> s.executeQuery().use { r -> if (r.next()) r.getString(1) else id } }
     protected fun routeError(code: String) = RunError(code, when (code) {
         "NO_STORE_FOUND" -> "Không tìm thấy chi nhánh gần điểm xuất phát. Chạm lên bản đồ để đặt vị trí cửa hàng."
@@ -347,12 +370,14 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
         val retailerIds = retailers?.split(',') ?: emptyList()
         if (retailerIds.size > 3 || retailerIds.any { it.isBlank() } || retailerIds.distinct().size != retailerIds.size) invalid("retailer_ids", "INVALID_SELECTION")
         val token = ShoppingCursor(listOf(owner.toString(), "stores", bbox, q, retailers), cursor)
+        // The non-geographic list feeds the Plan form; hundreds of map-only branches would bury the chain's own list there.
         val rows = query(c, """SELECT payload,owner_id FROM shopping_stores WHERE (visibility='PUBLIC' OR owner_id=?)
+            AND (?::numeric IS NOT NULL OR NOT starts_with(id,'$OSM_STORE'))
             AND (?::numeric IS NULL OR (payload->'location'->>'longitude')::numeric BETWEEN ? AND ?)
             AND (?::numeric IS NULL OR (payload->'location'->>'latitude')::numeric BETWEEN ? AND ?)
             AND (?::text IS NULL OR position(lower(?) in lower(coalesce(payload->>'name','')||' '||coalesce(payload->>'address','')))>0)
             AND (cardinality(?::text[])=0 OR retailer_id=ANY(?::text[])) AND (?::text IS NULL OR id>?) ORDER BY id LIMIT ?""",
-            owner, west, west, east, south, south, north, q, q, c.createArrayOf("text", retailerIds.toTypedArray()),
+            owner, west, west, west, east, south, south, north, q, q, c.createArrayOf("text", retailerIds.toTypedArray()),
             c.createArrayOf("text", retailerIds.toTypedArray()), token.after, token.after, limit + 1).use { s -> s.executeQuery().use { r -> buildList {
                 while (r.next()) add(shoppingJson.decodeFromString<StoreSnapshot>(r.getString(1)).copy(can_edit = r.getObject("owner_id") == owner))
             } } }
@@ -360,7 +385,7 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
         val attribution = if (items.any { it.source in setOf("OSM", "PROVIDER") })
             listOf(StoreAttribution("© OpenStreetMap contributors", "https://www.openstreetmap.org/copyright")) else emptyList()
         val result = StoredMapResult(items, if (items.isEmpty()) "EMPTY" else "PARTIAL", attribution,
-            listOf(ShoppingWarning("PLACES_NOT_CONNECTED", "Chỉ hiển thị cửa hàng đã có dữ liệu. Tìm địa điểm và cửa hàng gần nhất chưa được kết nối.")))
+            listOf(ShoppingWarning("PLACES_NOT_CONNECTED", "Chỉ hiển thị cửa hàng đã có dữ liệu, chưa tìm thêm chi nhánh trên bản đồ.")))
         return StoredMapPage(result, if (rows.size > limit) token.next(items.last().id) else null)
     }
     internal data class ReviewState(val review: FinalizationReview, val refreshed: Map<String, Offer>)

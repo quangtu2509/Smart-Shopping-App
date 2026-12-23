@@ -30,6 +30,8 @@ class GeoapifyConfig private constructor(val origin: URI, internal val apiKey: S
 }
 
 data class Place(val id: String, val name: String, val address: String?, val location: Coordinate, val distanceMeters: Double?)
+/** `confidence` is the provider's 0..1 match score; null for a reverse lookup. */
+data class Address(val formatted: String?, val location: Coordinate, val placeId: String?, val confidence: Double?)
 data class Leg(val distanceMeters: Double, val durationSeconds: Double)
 data class RouteLine(val legs: List<Leg>, val geometry: List<List<Double>>, val distanceMeters: Double, val durationSeconds: Double)
 
@@ -39,6 +41,9 @@ interface MapProvider : AutoCloseable {
     suspend fun matrix(sources: List<Coordinate>, targets: List<Coordinate>, mode: String): List<List<Leg?>>
     /** null when the provider finds no path through the waypoints. */
     suspend fun route(waypoints: List<Coordinate>, mode: String): RouteLine?
+    suspend fun geocode(query: String, bias: Coordinate?): List<Address>
+    /** null when nothing is known at the point. */
+    suspend fun reverseGeocode(point: Coordinate): Address?
     override fun close() = Unit
 }
 
@@ -99,6 +104,18 @@ class GeoapifyClient(private val config: GeoapifyConfig, clock: Clock = Clock.sy
             RouteLine(legs, thin(path), p.double("distance") ?: bad(), legs.sumOf { it.durationSeconds })
         }
     }
+
+    // MVP is Vietnam only, so other countries never crowd out a short address.
+    override suspend fun geocode(query: String, bias: Coordinate?): List<Address> = addresses(http.get(config.origin, "/v1/geocode/search",
+        listOfNotNull("text" to query, "filter" to "countrycode:vn", "lang" to "vi", "limit" to "5",
+            bias?.let { "bias" to "proximity:${it.longitude},${it.latitude}" }, "apiKey" to config.apiKey).toMap()))
+    override suspend fun reverseGeocode(point: Coordinate): Address? = addresses(http.get(config.origin, "/v1/geocode/reverse",
+        mapOf("lat" to point.latitude.toString(), "lon" to point.longitude.toString(), "lang" to "vi", "apiKey" to config.apiKey))).firstOrNull()?.copy(confidence = null)
+    private fun addresses(body: String): List<Address> = parse(body) { root -> root.array("features").mapNotNull { feature ->
+        val p = feature.jsonObject.obj("properties")
+        Address(p.string("formatted"), Coordinate(p.double("lat") ?: return@mapNotNull null, p.double("lon") ?: return@mapNotNull null),
+            p.string("place_id"), (p["rank"] as? JsonObject)?.double("confidence")?.takeIf { it in 0.0..1.0 })
+    } }
 
     override fun close() = http.close()
 

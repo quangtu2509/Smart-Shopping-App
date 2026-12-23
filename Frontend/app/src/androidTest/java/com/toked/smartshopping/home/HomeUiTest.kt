@@ -107,8 +107,9 @@ class HomeUiTest {
                 onSessions = { sessions++ }, onLogout = { logouts++ })
         } }
         compose.onNodeWithText("Bản đồ").performClick()
-        compose.onNodeWithText("Bản đồ chưa sẵn sàng").assertIsDisplayed()
-        compose.onNodeWithText("Về trang chủ").performClick()
+        compose.onNodeWithText("Địa chỉ xuất phát").assertIsDisplayed()
+        compose.onNodeWithText("© OpenStreetMap contributors", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Trang chủ").performClick()
         compose.onNodeWithText("Trang chủ").assertIsSelected()
         compose.onNodeWithText("Lịch sử").performClick()
         compose.onNodeWithText("Chưa có lịch sử mua sắm").assertIsDisplayed()

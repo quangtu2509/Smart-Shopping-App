@@ -204,6 +204,8 @@ class ShoppingSessionsTest {
     @Test fun routeRunAttachesToSessionAndKeepsTheChecklistWhenNoBranchIsFound() = testApplication {
         val found = mutableListOf<com.toked.smartshopping.backend.map.Place>()
         val map = object : com.toked.smartshopping.backend.map.MapProvider {
+            override suspend fun geocode(query: String, bias: Coordinate?) = emptyList<com.toked.smartshopping.backend.map.Address>()
+            override suspend fun reverseGeocode(point: Coordinate): com.toked.smartshopping.backend.map.Address? = null
             override suspend fun places(name: String, center: Coordinate, radiusMeters: Int, limit: Int) = found.toList().also { assertEquals("Cửa hàng thử nghiệm A", name) }
             override suspend fun matrix(sources: List<Coordinate>, targets: List<Coordinate>, mode: String) =
                 sources.map { targets.map { com.toked.smartshopping.backend.map.Leg(500.0, 90.0) } }
@@ -347,6 +349,8 @@ class ShoppingSessionsTest {
     @Test fun itemFromAPlaceOutsideTheRouteNeedsAnAcceptedRoute() = testApplication {
         val found = mutableListOf<com.toked.smartshopping.backend.map.Place>()
         val map = object : com.toked.smartshopping.backend.map.MapProvider {
+            override suspend fun geocode(query: String, bias: Coordinate?) = emptyList<com.toked.smartshopping.backend.map.Address>()
+            override suspend fun reverseGeocode(point: Coordinate): com.toked.smartshopping.backend.map.Address? = null
             override suspend fun places(name: String, center: Coordinate, radiusMeters: Int, limit: Int) = found.toList()
             override suspend fun matrix(sources: List<Coordinate>, targets: List<Coordinate>, mode: String) = sources.map { targets.map { com.toked.smartshopping.backend.map.Leg(500.0, 90.0) } }
             override suspend fun route(waypoints: List<Coordinate>, mode: String) = (waypoints.size - 1).let { legs -> com.toked.smartshopping.backend.map.RouteLine(

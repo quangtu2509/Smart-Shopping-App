@@ -469,8 +469,19 @@ fun Application.authModule(service: AuthService, flows: AuthFlows? = null, catal
             }
             get("/map/stores") {
                 val p = call.request.queryParameters
-                val result = withContext(Dispatchers.IO) { plans.stores(bearer(call), p["bbox"], p["q"], p["retailer_ids"], queryLimit(call), p["cursor"]) }
-                call.respond(Envelope(result, meta(call)))
+                call.respond(Envelope(plans.stores(bearer(call), p["bbox"], p["q"], p["retailer_ids"], queryLimit(call), p["cursor"], map), meta(call)))
+            }
+            post("/map/nearest-stores") {
+                val access = bearer(call)
+                call.respond(Envelope(plans.nearestStores(access, body(call, setOf("start_location", "retailer_ids"), setOf("travel_mode"), stringsOnly = false), planner), meta(call)))
+            }
+            post("/map/geocode") {
+                val access = bearer(call)
+                call.respond(Envelope(plans.geocode(access, body(call, setOf("query"), setOf("bias"), stringsOnly = false), map), meta(call)))
+            }
+            post("/map/reverse-geocode") {
+                val access = bearer(call)
+                call.respond(Envelope(plans.reverseGeocode(access, body(call, setOf("location"), stringsOnly = false), map), meta(call)))
             }
             get("/stores/{store_id}") {
                 val result = withContext(Dispatchers.IO) { plans.store(bearer(call), call.parameters["store_id"]!!) }

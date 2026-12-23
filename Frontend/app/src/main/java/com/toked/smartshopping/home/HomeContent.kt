@@ -31,8 +31,10 @@ import com.toked.smartshopping.shopping.HistoryCards
 import com.toked.smartshopping.shopping.TemplateCards
 import com.toked.smartshopping.shopping.SessionAction
 import com.toked.smartshopping.shopping.SessionUiState
+import com.toked.smartshopping.shopping.MapAction
+import com.toked.smartshopping.shopping.MapContent
+import com.toked.smartshopping.shopping.MapUiState
 
-/** Map is a UI-only destination until MAP-01 is connected. No sample shopping data. */
 private enum class HomeTab(val label: String, val symbol: HomeSymbol) {
     HOME("Trang chủ", HomeSymbol.HOME), MAP("Bản đồ", HomeSymbol.MAP),
     HISTORY("Lịch sử", HomeSymbol.HISTORY), TEMPLATES("Mẫu", HomeSymbol.LIST),
@@ -52,6 +54,8 @@ fun HomeContent(
     onPlanAction: (PlanAction) -> Unit = {},
     session: SessionUiState = SessionUiState(),
     onSessionAction: (SessionAction) -> Unit = {},
+    map: MapUiState = MapUiState(),
+    onMapAction: (MapAction) -> Unit = {},
 ) {
     var tab by rememberSaveable(email) { mutableStateOf(HomeTab.HOME) }
     var notice by rememberSaveable(email) { mutableStateOf<String?>(null) }
@@ -83,7 +87,9 @@ fun HomeContent(
         },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
-            Column(
+            // Outside the scrolling column: the map needs a bounded height and its own gestures.
+            if (tab == HomeTab.MAP) MapContent(map, onMapAction)
+            else Column(
                 Modifier.widthIn(max = 600.dp).fillMaxSize()
                     .verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
@@ -138,11 +144,7 @@ fun HomeContent(
                         if (session.templates.isEmpty() && !session.loading && session.loadError == null) EmptyTemplates()
                         TemplateCards(session, onSessionAction) { onPlanAction(PlanAction.Reuse(it)) }
                     }
-                    HomeTab.MAP -> {
-                        Text(tab.label, style = MaterialTheme.typography.headlineMedium)
-                        EmptyHomeCard(tab.symbol, "${tab.label} chưa sẵn sàng", "Bản đồ và khám phá cửa hàng sẽ có khi tính năng bản đồ được kết nối.")
-                        TextButton({ tab = HomeTab.HOME }) { Text("Về trang chủ") }
-                    }
+                    HomeTab.MAP -> Unit
                 }
                 Spacer(Modifier.height(8.dp))
             }

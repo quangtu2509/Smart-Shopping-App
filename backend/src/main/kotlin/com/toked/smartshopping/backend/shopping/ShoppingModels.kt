@@ -132,6 +132,14 @@ data class ChosenStop(val location: Coordinate, val placeId: String? = null, val
 @Serializable data class RetailerCandidates(val retailer_id: String, val name: String, val candidates: List<RouteCandidate>)
 /** Branches near the start for each retailer of the finalized Plan, nearest first (straight-line distance from the provider). */
 @Serializable data class RouteCandidates(val retailers: List<RetailerCandidates>, val radius_meters: Int, val attribution: List<StoreAttribution>)
+/** API-MAP-01/02. `provider_place_id` identifies an address, never a Store. */
+@Serializable data class AddressResult(val formatted_address: String?, val location: Coordinate, val provider_place_id: String?, val confidence: Double?)
+@Serializable data class GeocodeResult(val results: List<AddressResult>, val attribution: List<StoreAttribution>)
+@Serializable data class ReverseGeocodeResult(val result: AddressResult?, val attribution: List<StoreAttribution>)
+/** API-MAP-04. ROUTED has road distance and time; STRAIGHT_LINE has only a straight distance; UNAVAILABLE has no store. */
+@Serializable data class NearestRetailerStore(val retailer_id: String, val store: StoreSnapshot?, val distance_meters: Double?,
+    val duration_seconds: Double?, val estimate_kind: String)
+@Serializable data class NearestStoreResult(val retailer_results: List<NearestRetailerStore>, val warnings: List<ShoppingWarning>, val attribution: List<StoreAttribution>)
 /** API-ROUTE-01/02 Run. A FAILED run still names the retailers without a branch so the User can place them. */
 @Serializable data class RouteRun(
     val id: String, val kind: String = "ROUTE", val resource_id: String, val status: String, val input_version: Int,

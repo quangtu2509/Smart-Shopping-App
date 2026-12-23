@@ -83,6 +83,9 @@ interface AuthGateway {
     suspend fun acceptMatches(accessToken: String, planId: String, mutation: PlanMutation): ShoppingPlanView = throw AuthFailure.Unconfigured()
     suspend fun createRoute(accessToken: String, planId: String, mutation: PlanMutation): RouteRun = throw AuthFailure.Unconfigured()
     suspend fun routeCandidates(accessToken: String, planId: String, start: GeoPoint, radius: Int): RouteCandidates = throw AuthFailure.Unconfigured()
+    suspend fun geocode(accessToken: String, query: String, bias: GeoPoint?): List<AddressOption> = throw AuthFailure.Unconfigured()
+    suspend fun mapStores(accessToken: String, area: MapArea, retailerIds: List<String>): PlanStorePage = throw AuthFailure.Unconfigured()
+    suspend fun nearestStores(accessToken: String, start: GeoPoint, retailerIds: List<String>): List<NearestStore> = throw AuthFailure.Unconfigured()
     suspend fun shoppingProfile(accessToken: String): ShoppingProfile = throw AuthFailure.Unconfigured()
     suspend fun saveShoppingProfile(accessToken: String, patch: ProfilePatch): ShoppingProfile = throw AuthFailure.Unconfigured()
     suspend fun references(accessToken: String, kind: String, cursor: String? = null): ReferencePage = throw AuthFailure.Unconfigured()
@@ -299,6 +302,14 @@ class AuthApi(baseUrl: String, allowLocalHttp: Boolean = false) : AuthGateway {
     override suspend fun routeCandidates(accessToken: String, planId: String, start: GeoPoint, radius: Int): RouteCandidates = PlanDecoders.routeCandidates(
         request("plans", accessToken = accessToken, segments = listOf(planId, "route-candidates"),
             query = mapOf("latitude" to start.latitude.toString(), "longitude" to start.longitude.toString(), "radius_m" to radius.toString())))
+    private fun point(p: GeoPoint) = JSONObject().put("latitude", p.latitude).put("longitude", p.longitude)
+    override suspend fun geocode(accessToken: String, query: String, bias: GeoPoint?): List<AddressOption> = PlanDecoders.addresses(
+        request("map/geocode", "POST", JSONObject().put("query", query).put("bias", bias?.let(::point) ?: JSONObject.NULL).toString(), accessToken))
+    override suspend fun mapStores(accessToken: String, area: MapArea, retailerIds: List<String>): PlanStorePage = PlanDecoders.stores(
+        request("map/stores", accessToken = accessToken, query = mapOf("bbox" to with(area) { "$west,$south,$east,$north" },
+            "retailer_ids" to retailerIds.takeIf { it.isNotEmpty() }?.joinToString(","), "limit" to "100")))
+    override suspend fun nearestStores(accessToken: String, start: GeoPoint, retailerIds: List<String>): List<NearestStore> = PlanDecoders.nearest(
+        request("map/nearest-stores", "POST", JSONObject().put("start_location", point(start)).put("retailer_ids", org.json.JSONArray(retailerIds)).toString(), accessToken))
     override suspend fun deleteTemplate(accessToken: String, id: String, version: Int) {
         request("templates", "DELETE", accessToken = accessToken, expected = 204, segment = id,
             idempotencyKey = java.util.UUID.randomUUID().toString(), query = mapOf("expected_version" to version.toString()))

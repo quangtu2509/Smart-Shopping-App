@@ -466,8 +466,7 @@ class ShoppingWrite internal constructor(c: Connection, owner: UUID, clock: Cloc
             listOfNotNull(ShoppingWarning("STORE_NOT_ON_ROUTE", "Chưa tìm thấy chi nhánh cho một số nơi mua; các món đó vẫn có trong danh sách.", missing).takeIf { missing.isNotEmpty() },
                 ShoppingWarning("STORE_SKIPPED", "Bạn đã bỏ qua một số nơi mua; các món đó vẫn có trong danh sách.", skipped).takeIf { skipped.isNotEmpty() },
                 ShoppingWarning("ESTIMATED_TIME", "Thời gian là ước lượng, không tính tình trạng giao thông hiện tại.")),
-            listOf(StoreAttribution("© OpenStreetMap contributors", "https://www.openstreetmap.org/copyright"),
-                StoreAttribution("Powered by Geoapify", "https://www.geoapify.com/")), now.toString())
+            mapAttribution, now.toString())
     }
     private fun insertRoute(id: UUID, p: PlanRow, revision: Int, status: String, view: RouteView?, error: String?, missing: List<String>, now: Instant) {
         execute(c, "INSERT INTO shopping_artifacts(id,plan_id,input_version,kind,status) VALUES (?,?,?,'ROUTE',?)", id, p.id, p.version, status)

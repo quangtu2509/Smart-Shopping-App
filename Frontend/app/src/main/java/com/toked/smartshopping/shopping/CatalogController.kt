@@ -16,10 +16,13 @@ data class CatalogUiState(
     val pending: CatalogRefreshIntent? = null, val retrySeconds: Int = 0,
     /** Offer whose add-to-list request is in flight; one at a time because each add advances the Plan version. */
     val adding: OfferRef? = null,
+    /** LIST-01: a product already on the List was tapped; asks before raising its quantity to `to`. */
+    val raise: RaiseItem? = null,
     /** COMPARE-01 view: `groups` replace `items`; the retailer, brand and sort filters do not apply. */
     val compare: Boolean = false, val groups: List<ComparisonGroup> = emptyList(),
     val filtersOpen: Boolean = false, val brands: List<PlanReference> = emptyList(), val brandCursor: String? = null, val brandsLoading: Boolean = false,
 )
+data class RaiseItem(val item: ShoppingItem, val to: String)
 sealed interface CatalogAction {
     data class Query(val value: String): CatalogAction
     data object Search: CatalogAction
@@ -32,6 +35,8 @@ sealed interface CatalogAction {
     data object More: CatalogAction
     data object Refresh: CatalogAction
     data class Add(val offer: Offer): CatalogAction
+    data object ConfirmRaise: CatalogAction
+    data object CancelRaise: CatalogAction
     data class Filters(val open: Boolean): CatalogAction
     data object MoreBrands: CatalogAction
 }
@@ -69,6 +74,8 @@ class CatalogController(private val gateway: PlanGateway, private val scope: Cor
             CatalogAction.More -> load(more=true)
             CatalogAction.Refresh -> refresh()
             is CatalogAction.Add -> onPick?.invoke(action.offer) ?: add(action.offer)
+            CatalogAction.ConfirmRaise -> raise()
+            CatalogAction.CancelRaise -> mutable.update { it.copy(raise=null) }
             is CatalogAction.Filters -> { mutable.update { it.copy(filtersOpen=action.open) };if(action.open && state.value.brands.isEmpty()) brands(false) }
             CatalogAction.MoreBrands -> brands(true)
         }
@@ -164,6 +171,7 @@ class CatalogController(private val gateway: PlanGateway, private val scope: Cor
     private fun add(offer: Offer) {
         val s=state.value;val plan=s.plan?.plan ?: return
         if(s.adding!=null || s.refreshing) return
+        s.plan.items.firstOrNull { it.productId!=null && it.productId==offer.product?.id }?.let { askRaise(it);return }
         val body=JSONObject().put("expected_version",plan.version).put("quantity",offer.product?.quantityStep?.value ?: "1")
             .put("offer_ref",JSONObject().put("kind",offer.ref.kind).put("id",offer.ref.id)).put("expected_offer_version",offer.version).toString()
         mutable.update { it.copy(adding=offer.ref,error=null,message=null) }
@@ -175,6 +183,8 @@ class CatalogController(private val gateway: PlanGateway, private val scope: Cor
             catch(failure: Exception) {
                 if(failure is AuthFailure.SessionEnded) { clear();onSessionEnded();return@launch }
                 val code=(failure as? AuthFailure.Http)?.code
+                val same=state.value.plan?.items?.firstOrNull { it.id==(failure as? AuthFailure.Http)?.details?.get("item_id") }
+                if(code=="DUPLICATE_ITEM" && same!=null) { mutable.update { it.copy(adding=null) };askRaise(same);return@launch }
                 mutable.update { it.copy(adding=null,message=if(code=="DUPLICATE_ITEM") "Sản phẩm này đã có trong danh sách." else null,error=when(code) {
                     "DUPLICATE_ITEM" -> null
                     "PRICE_CHANGED","VERSION_CONFLICT" -> "Giá hoặc kế hoạch vừa thay đổi. Tải lại danh sách rồi thêm lại."
@@ -183,6 +193,27 @@ class CatalogController(private val gateway: PlanGateway, private val scope: Cor
                     else -> if(failure is AuthFailure.Http) "Máy chủ chưa nhận sản phẩm này (${failure.status} ${failure.code}${failure.fields.values.firstOrNull()?.let { c -> " · $c" }.orEmpty()})."
                         else "Chưa thêm được sản phẩm. Kiểm tra kết nối và thử lại."
                 }) }
+            }
+        }
+    }
+    private fun askRaise(item: ShoppingItem) {
+        val step=item.selectedPriceSnapshot?.product?.quantityStep?.decimal() ?: java.math.BigDecimal.ONE
+        mutable.update { it.copy(raise=RaiseItem(item,(item.quantity.decimal()+step).stripTrailingZeros().toPlainString()),error=null,message=null) }
+    }
+    /** API-LIST-03 on the existing item: its place and price stay as chosen before. */
+    private fun raise() {
+        val s=state.value;val raise=s.raise ?: return;val plan=s.plan?.plan ?: return
+        if(s.adding!=null || s.refreshing) return
+        val body=JSONObject().put("expected_version",plan.version).put("quantity",raise.to).toString()
+        mutable.update { it.copy(raise=null,adding=raise.item.offerRef ?: OfferRef("",""),error=null,message=null) }
+        addJob=scope.launch {
+            try {
+                val view=gateway.changeItem(plan.id,raise.item.id,PlanMutation(UUID.randomUUID().toString(),body,plan.id));currentCoroutineContext().ensureActive()
+                updatePlan(view);mutable.update { it.copy(adding=null,message="Đã tăng số lượng lên ${raise.to}.") }
+            } catch(cancelled: CancellationException) { throw cancelled }
+            catch(failure: Exception) {
+                if(failure is AuthFailure.SessionEnded) { clear();onSessionEnded();return@launch }
+                mutable.update { it.copy(adding=null,error=if(failure is AuthFailure.Http) "Kế hoạch vừa thay đổi. Tải lại danh sách rồi thử lại." else "Chưa tăng được số lượng. Kiểm tra kết nối và thử lại.") }
             }
         }
     }

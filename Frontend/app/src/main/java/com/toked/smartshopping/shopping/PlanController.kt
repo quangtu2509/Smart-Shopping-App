@@ -89,6 +89,7 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
     }, onSessionEnded)
     val session = SessionController(gateway, scope, { close() }, onSessionEnded)
     val route = RouteController(gateway, scope, { view, routeId -> session.start(view, routeId) }, onSessionEnded)
+    val map = MapController(gateway, scope, onSessionEnded)
     private var referenceJob: Job? = null
     private var listJob: Job? = null
     private var formJob: Job? = null
@@ -96,7 +97,7 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
     private var owner: String? = null
 
     fun clear() {
-        catalog.clear(); list.clear(); session.clear(); route.clear()
+        catalog.clear(); list.clear(); session.clear(); route.clear(); map.clear()
         referenceJob?.cancel(); listJob?.cancel(); formJob?.cancel()
         retryJob?.cancel()
         referenceJob = null; listJob = null; formJob = null

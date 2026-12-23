@@ -104,11 +104,12 @@ class CatalogUiTest {
         list().performScrollToNode(hasText("Chưa tải được sản phẩm"))
         picture("catalog-failed")
     }
-    @Test fun saleShowsDiscountAndAddedItemCannotBeAddedAgain() {
+    @Test fun saleShowsDiscountAndAddedItemOffersAHigherQuantity() {
         val sale=offer(1).copy(listPrice=Money("VND",BigDecimal("37500")))
         val item=ShoppingItem("i1","p2",null,OfferRef("CATALOG","o2"),Quantity.parse("1"),"hộp","RECOMMENDED",null,null)
         val state=initial().let {it.copy(items=listOf(sale,offer(2)),plan=it.plan!!.copy(items=listOf(item)))}
-        compose.setContent {Frame(state)}
+        val actions=mutableListOf<CatalogAction>();var shown by mutableStateOf(state)
+        compose.setContent {Frame(shown,{actions+=it})}
         list().performScrollToNode(hasText("-20%"))
         compose.onNodeWithText("-20%").assertIsDisplayed()
         compose.onNodeWithText("37.500 ₫").assertIsDisplayed()
@@ -116,6 +117,10 @@ class CatalogUiTest {
         compose.onNodeWithContentDescription("Đã thêm Thực phẩm kiểm thử 2 vào danh sách").assertIsDisplayed()
         compose.onNodeWithContentDescription("Thêm Thực phẩm kiểm thử 2 vào giỏ hàng").assertDoesNotExist()
         picture("catalog-sale-added")
+        compose.onNodeWithContentDescription("Đã thêm Thực phẩm kiểm thử 2 vào danh sách").performClick()
+        assertEquals(CatalogAction.Add(offer(2)),actions.last())
+        shown=state.copy(raise=RaiseItem(item,"2"))
+        compose.onNodeWithText("Tăng lên 2").performClick();assertEquals(CatalogAction.ConfirmRaise,actions.last())
     }
     @Test fun filtersAndRateLimitAreAccessible() {
         val actions=mutableListOf<CatalogAction>()

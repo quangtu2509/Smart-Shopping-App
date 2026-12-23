@@ -10,6 +10,8 @@ data class CatalogDetail(val product: Product, val offers: List<Offer>, val warn
 data class CatalogRefreshIntent(val key: String, val body: String)
 
 interface CatalogGateway {
+    /** API-LIST-03. */
+    suspend fun changeItem(planId: String, itemId: String, mutation: PlanMutation): ShoppingPlanView = throw AuthFailure.Unconfigured()
     suspend fun catalog(planId: String, filter: CatalogFilter, cursor: String?): CatalogPage = throw AuthFailure.Unconfigured()
     /** API-COMPARE-01; only the query and category of the filter apply. */
     suspend fun comparisons(planId: String, filter: CatalogFilter, cursor: String?): ComparisonPage = throw AuthFailure.Unconfigured()

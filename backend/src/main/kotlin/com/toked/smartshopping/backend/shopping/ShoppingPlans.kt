@@ -1,6 +1,10 @@
 package com.toked.smartshopping.backend.shopping
 
 import com.toked.smartshopping.backend.*
+import com.toked.smartshopping.backend.catalog.ProviderFailure
+import com.toked.smartshopping.backend.map.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
@@ -31,9 +35,69 @@ class ShoppingPlans(db: Database, auth: AuthService) {
     fun list(access: String, status: String?, limit: Int, cursor: String?): Page<Plan> = data.read(access) {
         plans(status, limit, cursor)
     }
-    fun stores(access: String, bbox: String?, q: String?, retailers: String?, limit: Int, cursor: String?): StoredMapPage = data.read(access) {
-        storedStores(bbox, q, retailers, limit, cursor)
+    /**
+     * API-MAP-03. With a bbox and chosen chains the first page also looks for OSM branches in the area and keeps them as public Stores;
+     * without a map provider, or when it fails, the stored ones are still returned.
+     */
+    suspend fun stores(access: String, bbox: String?, q: String?, retailers: String?, limit: Int, cursor: String?, map: MapProvider? = null): StoredMapPage {
+        val chosen = retailers?.split(',').orEmpty()
+        val search = map != null && bbox != null && chosen.isNotEmpty() && cursor == null
+        val (stored, targets) = withContext(Dispatchers.IO) { data.read(access) { storedStores(bbox, q, retailers, limit, cursor) to if (search) mapTargets(chosen) else emptyList() } }
+        if (!search) return stored
+        fun warned(code: String, message: String) = stored.copy(map = stored.map.copy(status = if (stored.map.stores.isEmpty()) "EMPTY" else "PARTIAL", warnings = listOf(ShoppingWarning(code, message))))
+        val (west, south, east, north) = bbox!!.split(',').map { it.toDouble() }
+        val center = Coordinate((south + north) / 2, (west + east) / 2)
+        val radius = center.metersTo(Coordinate(north, east))
+        if (radius > 25_000) return warned("AREA_TOO_LARGE", "Khu vực quá rộng. Phóng to bản đồ rồi tìm lại để thấy đủ chi nhánh.")
+        val found = try { targets.map { it.retailerId to map!!.places(it.name, center, radius.toInt().coerceAtLeast(500), 100).map(::branch) } }
+            catch (_: ProviderFailure) { return warned("MAP_PROVIDER_UNAVAILABLE", "Chưa tìm được chi nhánh trên bản đồ. Đang hiện các cửa hàng đã lưu.") }
+        return withContext(Dispatchers.IO) { data.read(access) {
+            found.forEach { (retailer, places) -> branchStores(retailer, places) }
+            storedStores(bbox, q, retailers, limit, cursor).let { it.copy(map = it.map.copy(status = if (it.map.stores.isEmpty()) "EMPTY" else "READY", warnings = emptyList())) }
+        } }
     }
+    /** API-MAP-04 (BR-69): one branch per chosen chain; a chain without one is still listed, with no store. */
+    suspend fun nearestStores(access: String, body: JsonObject, planner: RoutePlanner?): NearestStoreResult {
+        allowed(body, setOf("start_location", "retailer_ids"), setOf("travel_mode"))
+        body["travel_mode"]?.takeUnless { it == JsonNull }?.let { if (string(it, "travel_mode") != "motorcycle") invalid("travel_mode", "INVALID_ENUM") }
+        val start = coordinate(body["start_location"], "start_location")
+        val ids = (body["retailer_ids"] as? JsonArray ?: invalid("retailer_ids", "INVALID_ARRAY")).map { string(it, "retailer_ids") }
+        val targets = withContext(Dispatchers.IO) { data.read(access) { mapTargets(ids) } }
+        planner ?: throw ApiFailure(503, "MAP_PROVIDER_UNCONFIGURED")
+        val nearest = try { planner.nearest(start, targets) } catch (_: ProviderFailure) { throw ApiFailure(503, "MAP_PROVIDER_UNAVAILABLE") }
+        val results = withContext(Dispatchers.IO) { data.read(access) { targets.zip(nearest) { target, stop ->
+            if (stop == null) NearestRetailerStore(target.retailerId, null, null, null, "UNAVAILABLE")
+            else NearestRetailerStore(target.retailerId, branchStores(target.retailerId, listOf(stop.candidate.source.removePrefix("GEOAPIFY:") to
+                branch(Place("", stop.candidate.name, stop.candidate.address, stop.candidate.location, null)).second)).single(),
+                stop.distanceMeters, stop.leg?.durationSeconds, if (stop.leg == null) "STRAIGHT_LINE" else "ROUTED")
+        } } }
+        fun kind(value: String) = results.filter { it.estimate_kind == value }.map { it.retailer_id }
+        return NearestStoreResult(results, listOfNotNull(
+            ShoppingWarning("NO_STORE_FOUND", "Không tìm thấy chi nhánh trong 25 km cho một số chuỗi.", kind("UNAVAILABLE")).takeIf { it.affected_ids.isNotEmpty() },
+            ShoppingWarning("STRAIGHT_LINE_ONLY", "Chưa tính được đường đi; khoảng cách là đường thẳng.", kind("STRAIGHT_LINE")).takeIf { it.affected_ids.isNotEmpty() }), mapAttribution)
+    }
+    private fun branch(place: Place) = place.id to StoreSnapshot("", 1, null, place.name, place.address, place.location, "OSM", "PUBLIC")
+    /** API-MAP-01. The query may be a home address: it is only passed to the provider, never stored or logged. */
+    suspend fun geocode(access: String, body: JsonObject, map: MapProvider?): GeocodeResult {
+        allowed(body, setOf("query"), setOf("bias"))
+        val text = string(body["query"], "query").trim()
+        if (text.isEmpty()) invalid("query", "REQUIRED")
+        searchQuery(text)
+        val bias = body["bias"]?.takeUnless { it == JsonNull }?.let { coordinate(it, "bias") }
+        return GeocodeResult(lookup(access, map) { geocode(text, bias) }.map(::address), mapAttribution)
+    }
+    /** API-MAP-02. */
+    suspend fun reverseGeocode(access: String, body: JsonObject, map: MapProvider?): ReverseGeocodeResult {
+        allowed(body, setOf("location"))
+        val point = coordinate(body["location"], "location")
+        return ReverseGeocodeResult(lookup(access, map) { reverseGeocode(point) }?.let(::address), mapAttribution)
+    }
+    private suspend fun <T> lookup(access: String, map: MapProvider?, call: suspend MapProvider.() -> T): T {
+        withContext(Dispatchers.IO) { data.read(access) { } }
+        map ?: throw ApiFailure(503, "MAP_PROVIDER_UNCONFIGURED")
+        return try { map.call() } catch (_: ProviderFailure) { throw ApiFailure(503, "MAP_PROVIDER_UNAVAILABLE") }
+    }
+    private fun address(found: Address) = AddressResult(found.formatted, found.location, found.placeId, found.confidence)
     fun store(access: String, id: String): StoreSnapshot = data.read(access) { store(id) }
 
     fun create(access: String, key: String?, body: JsonObject): MutationResult = data.mutate(access,
@@ -282,8 +346,7 @@ class ShoppingPlans(db: Database, auth: AuthService) {
         return RouteCandidates(targets.zip(found) { target, list -> RetailerCandidates(target.retailerId, target.name, list.map {
             val placeId = it.source.substringAfter("GEOAPIFY:", "").ifEmpty { null }
             RouteCandidate(placeId, it.storeId, it.name, it.address, it.location, it.distanceMeters, if (placeId != null) "GEOAPIFY" else it.source)
-        }) }, meters, listOf(StoreAttribution("© OpenStreetMap contributors", "https://www.openstreetmap.org/copyright"),
-            StoreAttribution("Powered by Geoapify", "https://www.geoapify.com/")))
+        }) }, meters, mapAttribution)
     }
     /** API-ROUTE-02. */
     fun routeRun(access: String, planId: String, runId: String): RouteRun = data.read(access) { routeRun(parseId(planId), parseId(runId)) }
@@ -324,5 +387,7 @@ class ShoppingPlans(db: Database, auth: AuthService) {
     }
 }
 
+internal val mapAttribution = listOf(StoreAttribution("© OpenStreetMap contributors", "https://www.openstreetmap.org/copyright"),
+    StoreAttribution("Powered by Geoapify", "https://www.geoapify.com/"))
 internal fun pageLimit(value: Int) { if (value !in 1..100) invalid("limit", "OUT_OF_RANGE") }
 internal fun searchQuery(value: String?) { if ((value?.length ?: 0) > 200) invalid("q", "TOO_LONG") }

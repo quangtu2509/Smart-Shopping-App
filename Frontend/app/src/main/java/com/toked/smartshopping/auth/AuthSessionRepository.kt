@@ -80,6 +80,9 @@ class AuthSessionRepository(private val api: AuthGateway, private val store: Ses
     override suspend fun createRoute(planId: String, mutation: PlanMutation): RouteRun = mutex.withLock { authorized { api.createRoute(it, planId, mutation) } }
     override suspend fun routeCandidates(planId: String, start: GeoPoint, radius: Int): RouteCandidates =
         mutex.withLock { authorized { api.routeCandidates(it, planId, start, radius) } }
+    override suspend fun geocode(query: String, bias: GeoPoint?): List<AddressOption> = mutex.withLock { authorized { api.geocode(it, query, bias) } }
+    override suspend fun mapStores(area: MapArea, retailerIds: List<String>): PlanStorePage = mutex.withLock { authorized { api.mapStores(it, area, retailerIds) } }
+    override suspend fun nearestStores(start: GeoPoint, retailerIds: List<String>): List<NearestStore> = mutex.withLock { authorized { api.nearestStores(it, start, retailerIds) } }
     override suspend fun deleteTemplate(id: String, version: Int) = mutex.withLock { authorized { api.deleteTemplate(it, id, version) } }
 
     suspend fun revoke(id: String): Boolean = mutex.withLock {
