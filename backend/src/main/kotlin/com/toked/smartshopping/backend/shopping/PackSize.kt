@@ -27,6 +27,8 @@ private fun plain(text: String) = Normalizer.normalize(text, Normalizer.Form.NFK
 
 /** Sizes written in a product name, or in its package label when the name has none. */
 internal fun packSizes(product: Product): List<PackSize> = sizes(plain(product.name)).ifEmpty { sizes(plain(product.package_label.orEmpty())) }
+/** The same goods whatever the chain: the words of shopping_match_key plus the sizes. */
+internal fun goods(product: Product): Pair<String, List<PackSize>> = SIZE.replace(plain(product.name), " ").replace(Regex("[^a-z0-9]+"), " ").trim() to packSizes(product)
 private fun sizes(text: String) = SIZE.findAll(text).map { match ->
     val (digits, unit) = match.destructured
     val small = unit !in setOf("kg", "l", "lit")

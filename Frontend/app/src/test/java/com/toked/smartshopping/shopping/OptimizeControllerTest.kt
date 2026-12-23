@@ -11,12 +11,14 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.math.BigDecimal
 
-/** COMPARE-02 and OPTIMIZE-01/02 with a fake gateway; the API contract with MockWebServer. */
+/** COMPARE-02, OPTIMIZE-01/02 and SUGGEST-01 with a fake gateway; the API contract with MockWebServer. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class OptimizeControllerTest {
     private val view = samplePlan(version = 3).let { it.copy(plan = it.plan.copy(status = PlanState.BUILDING_LIST)) }
     private fun option(id: String) = OptimizationOption(id, 1, listOf(OptimizationAction("a1", "REMOVE_ITEM", "i1", null, "Món tùy chọn", false), OptimizationAction("a2", "REALLOCATE_STORE", "i2", null, "Rẻ hơn", true)),
         emptyMap(), view.plan.budgetSummary, BigDecimal.TEN, 1, null, null, emptyList())
+    private fun suggestion(id: String) = Suggestion(id, Offer(OfferRef("CATALOG", id), "v", null, null, "r1", null, "VND", null, null, null, "RETAILER", "FRESH", "UNKNOWN", null, null, null, null, emptyList()),
+        Quantity.parse("1"), "OPTIONAL", "Đã mua 2 lần", BigDecimal.TEN, emptyList())
     private inner class Gateway : PlanGateway {
         val runs = mutableListOf<JSONObject>(); val accepts = mutableListOf<Pair<String, PlanMutation>>(); var failure: Exception? = null; var version = 3; var options = listOf(option("o1"), option("o2"))
         override suspend fun planMaxStores() = 3
@@ -28,6 +30,8 @@ class OptimizeControllerTest {
         override suspend fun savePlan(mutation: PlanMutation) = view
         override suspend fun baskets(planId: String): BasketComparison { failure?.let { throw it }; return BasketComparison(emptyList(), emptyList()) }
         override suspend fun optimize(planId: String, mutation: PlanMutation): OptimizationRun { runs += JSONObject(mutation.body); failure?.let { throw it }; return OptimizationRun("run${runs.size}", options, emptyList()) }
+        override suspend fun suggest(planId: String, mutation: PlanMutation): SuggestionRun { runs += JSONObject(mutation.body); failure?.let { throw it }; return SuggestionRun("run${runs.size}", listOf("s1", "s2").map(::suggestion), emptyList()) }
+        override suspend fun acceptSuggestions(planId: String, runId: String, mutation: PlanMutation) = acceptOptimization(planId, runId, mutation)
         override suspend fun acceptOptimization(planId: String, runId: String, mutation: PlanMutation): ShoppingPlanView { accepts += runId to mutation; failure?.let { failure = null; throw it }; return plan(planId) }
     }
     private fun TestScope.controller(g: Gateway, seen: MutableList<Pair<Int, String?>> = mutableListOf()) =
@@ -63,6 +67,14 @@ class OptimizeControllerTest {
         c.onAction(OptimizeAction.Mode("CONVENIENT")); assertEquals("CONVENIENT", g.runs.last().getString("mode"))
         c.onAction(OptimizeAction.Close); c.open(view, OptimizeScreen.OPTIONS); assertTrue(g.runs.last().has("start_location"))
     }
+    @Test fun suggestionsStartUntickedAndOnlyTickedOnesAreAdded() = runTest {
+        val g = Gateway(); val seen = mutableListOf<Pair<Int, String?>>(); val c = controller(g, seen); c.open(view, OptimizeScreen.SUGGEST)
+        assertEquals(3, g.runs.single().getInt("expected_version")); assertTrue(c.state.value.chosen.isEmpty()); c.onAction(OptimizeAction.Accept); assertTrue(g.accepts.isEmpty())
+        c.onAction(OptimizeAction.Toggle("s2")); g.failure = AuthFailure.Network(); c.onAction(OptimizeAction.Accept); assertNotNull(c.state.value.error); g.version = 4; c.onAction(OptimizeAction.Accept)
+        assertEquals("a retry keeps its key", 1, g.accepts.map { it.second }.distinct().size); assertEquals("run1", g.accepts.last().first)
+        assertEquals("""["s2"]""", JSONObject(g.accepts.last().second.body).getJSONArray("suggestion_ids").toString()); assertFalse(c.state.value.open); assertEquals("Đã thêm 1 món gợi ý.", seen.single().second)
+        g.failure = AuthFailure.Http(422, "NO_VALID_OPTIONS", emptyMap(), null); c.open(view, OptimizeScreen.SUGGEST); assertTrue(c.state.value.error!!.startsWith("Chưa có gợi ý"))
+    }
     @Test fun apiPathsAndDecoding() = runTest {
         MockWebServer().use { server -> server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
             val api = AuthApi("http://127.0.0.1:${server.port}/api/v1/", true)
@@ -76,6 +88,11 @@ class OptimizeControllerTest {
             server.enqueue(MockResponse().setResponseCode(202).setBody("""{"data":{"id":"r1","kind":"OPTIMIZATION","resource_id":"p1","status":"SUCCEEDED","input_version":3,"result":{"input_version":3,"options":[$option],"warnings":[]},"error":null,"created_at":"x","expires_at":"y"}}"""))
             val run = api.optimize("t", "p1", PlanMutation("k", "{}", "p1")); assertEquals(BigDecimal("-5"), run.options.single().savings); assertEquals("2", run.options.single().actions.single().quantity!!.value); assertNull(run.options.single().meters)
             server.takeRequest().let { assertEquals("POST /api/v1/plans/p1/optimization-runs", "${it.method} ${it.path}"); assertEquals("k", it.getHeader("Idempotency-Key")) }
+            val offer = """{"ref":{"kind":"CATALOG","id":"milk"},"version":"v1","product":null,"store_product_id":null,"retailer_id":"r1","store_id":null,"currency":"VND","price":"30000","source":null,"observed_at":null,
+                "price_scope":"RETAILER","freshness":"FRESH","stock_status":"UNKNOWN","confidence":null,"list_price":null,"promotion":null,"unit_price":null,"warnings":[]}"""
+            server.enqueue(MockResponse().setResponseCode(202).setBody("""{"data":{"id":"r2","kind":"SUGGESTION","resource_id":"p1","status":"SUCCEEDED","input_version":3,"result":{"input_version":3,"suggestions":[{"id":"s1","offer":$offer,"quantity":"2","priority":"ESSENTIAL","reason":"Đã mua 3 lần","budget_impact":"60000","warnings":[]}],"warnings":[]},"error":null}}"""))
+            with(api.suggest("t", "p1", PlanMutation("k2", "{}", "p1"))) { assertEquals("r2", id); assertEquals(BigDecimal("60000"), suggestions.single().impact); assertEquals("milk", suggestions.single().offer.ref.id) }
+            server.takeRequest().let { assertEquals("POST /api/v1/plans/p1/suggestion-runs", "${it.method} ${it.path}"); assertEquals("k2", it.getHeader("Idempotency-Key")) }
         }
     }
 }

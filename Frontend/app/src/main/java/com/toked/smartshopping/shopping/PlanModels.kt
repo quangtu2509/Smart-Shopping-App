@@ -70,6 +70,8 @@ interface PlanGateway : CatalogGateway {
     suspend fun baskets(planId: String): BasketComparison = throw AuthFailure.Unconfigured()
     suspend fun optimize(planId: String, mutation: PlanMutation): OptimizationRun = throw AuthFailure.Unconfigured()
     suspend fun acceptOptimization(planId: String, runId: String, mutation: PlanMutation): ShoppingPlanView = throw AuthFailure.Unconfigured()
+    suspend fun suggest(planId: String, mutation: PlanMutation): SuggestionRun = throw AuthFailure.Unconfigured()
+    suspend fun acceptSuggestions(planId: String, runId: String, mutation: PlanMutation): ShoppingPlanView = throw AuthFailure.Unconfigured()
     /** API-MAP-01/03/04: exploring without a Plan. */
     suspend fun geocode(query: String, bias: GeoPoint?): List<AddressOption> = throw AuthFailure.Unconfigured()
     suspend fun mapStores(area: MapArea, retailerIds: List<String>): PlanStorePage = throw AuthFailure.Unconfigured()
@@ -149,6 +151,7 @@ internal object PlanDecoders {
     fun comparisons(raw: String): ComparisonPage = decode { ShoppingContracts.comparisons(data(raw)) }
     fun baskets(raw: String): BasketComparison = decode { ShoppingContracts.baskets(data(raw)) }
     fun optimizationRun(raw: String): OptimizationRun = decode { ShoppingContracts.optimizationRun(data(raw)) }
+    fun suggestionRun(raw: String): SuggestionRun = decode { ShoppingContracts.suggestionRun(data(raw)) }
     fun routeRun(raw: String): RouteRun = decode { ShoppingContracts.routeRun(data(raw)) }
     fun routeCandidates(raw: String): RouteCandidates = decode { ShoppingContracts.routeCandidates(data(raw)) }
     fun templates(raw: String): TemplatePage = decode { data(raw).let { TemplatePage(items(it, ShoppingContracts::template), cursor(it)) } }

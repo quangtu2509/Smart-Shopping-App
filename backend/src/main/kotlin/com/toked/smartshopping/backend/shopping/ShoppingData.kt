@@ -219,9 +219,9 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
             else -> {
                 val retailers = plan.selections.mapNotNull { it.retailer_id }.distinct()
                 val matches = items.map { item ->
-                    val exact = item.product_id?.let { templateOffers("o.product_id=?", it, retailers, plan) }.orEmpty()
+                    val exact = item.product_id?.let { templateOffers("o.product_id=?", retailers, plan, it) }.orEmpty()
                     // The saved quantity must also be sellable in the other product's step, or accepting it would fail.
-                    val similar = if (exact.isNotEmpty()) emptyList() else templateOffers("p.match_key=shopping_match_key(?)", item.name, retailers, plan)
+                    val similar = if (exact.isNotEmpty()) emptyList() else templateOffers("p.match_key=shopping_match_key(?)", retailers, plan, item.name)
                         .filter { item.quantity.toBigDecimal().remainder(it.product!!.quantity_step.toBigDecimal()).signum() == 0 }
                     when {
                         exact.isNotEmpty() -> TemplateMatch(item.id, MatchType.EXACT, exact, false)
@@ -247,13 +247,45 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
             val own = item.selected_price_snapshot?.expireAt(now); val product = own?.product; val step = steps.getValue(item.id)
             // shortcut: a product of the User's own Store is only matched with itself, not with the same name in a chain; match names when asked for.
             val offers = if (product == null || own.ref.kind == OfferKind.PRIVATE) emptyList() else
-                templateOffers("p.match_key=shopping_match_key(?)", product.name, plan.selections.mapNotNull { it.retailer_id }.distinct(), plan).filter { offer ->
+                templateOffers("p.match_key=shopping_match_key(?)", plan.selections.mapNotNull { it.retailer_id }.distinct(), plan, product.name).filter { offer ->
                     val other = offer.product!!
-                    offer.ref != own.ref && offer.comparable && offer.freshness != Freshness.UNKNOWN && !offer.source.isNullOrBlank() && plan.selections.any { it.covers(offer) } &&
+                    offer.ref != own.ref && plan.canSell(offer) &&
                         other.unit == item.unit && other.quantity_step.toBigDecimal().compareTo(step) == 0 && packSizes(other) == packSizes(product)
                 }
             PricedItem(item.copy(selected_price_snapshot = own), step, offers)
         })
+    }
+    /** What chosenOffer would accept now, with a price that may be compared (BR-27). */
+    private fun Plan.canSell(offer: Offer) = offer.comparable && offer.freshness != Freshness.UNKNOWN && !offer.source.isNullOrBlank() && selections.any { it.covers(offer) }
+    /**
+     * SUGGEST-01, without AI: goods bought before (most often first, then most recent), then the profile's preferred brands and categories.
+     * Avoided brands/categories and goods already on the list are left out; each suggestion is the cheapest usable offer.
+     */
+    protected fun suggestions(id: UUID): SuggestionResult {
+        val view = plan(id); val plan = view.plan; val retailers = plan.selections.mapNotNull { it.retailer_id }.distinct()
+        val (categories, brands, noCategories, noBrands) = query(c, "SELECT preferred_category_ids,preferred_brand_ids,avoided_category_ids,avoided_brand_ids FROM profiles WHERE user_id=?", owner).use { s ->
+            s.executeQuery().use { r -> if (r.next()) (1..4).map { r.getArray(it) } else List(4) { c.createArrayOf("text", emptyArray<String>()) } } }
+        fun offers(match: String, vararg values: Any?) = templateOffers("$match AND NOT e.category_ids && ?::text[] AND NOT coalesce(p.brand_id,'')=ANY(?::text[])", retailers, plan, *values, noCategories, noBrands).filter { plan.canSell(it) }
+        val taken = view.items.mapNotNull { it.selected_price_snapshot?.product?.let(::goods) }.toMutableSet()
+        val found = mutableListOf<Suggestion>()
+        fun suggest(offer: Offer, quantity: String, priority: Priority, reason: String) {
+            if (found.size == 10 || !taken.add(goods(offer.product!!))) return
+            val cost = money.subtotal(offer.price, quantity, plan.currency)!!
+            found += Suggestion("suggestion-${found.size + 1}", offer.ref, offer.version, offer.product, quantity, priority, reason, cost,
+                listOfNotNull(ShoppingWarning("OVER_BUDGET", "Thêm món này sẽ vượt ngân sách.").takeIf { cost.toBigDecimal() > plan.budget_summary.remaining_budget.toBigDecimal() }), offer)
+        }
+        // shortcut: only the 100 latest purchases count; page through histories when someone shops more than that.
+        histories(null, null, 100, null).items.flatMap { h -> h.final_items.filter { it.status == ItemOutcome.PURCHASED && it.product_snapshot != null }.distinctBy { goods(it.product_snapshot!!) } }
+            .groupBy { goods(it.product_snapshot!!) }.values.sortedByDescending { it.size }.forEach { bought ->
+                val last = bought.first(); val product = last.product_snapshot!!
+                if (found.size < 10 && goods(product) !in taken) offers("p.match_key=shopping_match_key(?)", product.name).firstOrNull { it.product!!.let { p -> p.unit == last.unit && goods(p) == goods(product) &&
+                    last.quantity.toBigDecimal().remainder(p.quantity_step.toBigDecimal()).signum() == 0 } }?.let { suggest(it, last.quantity, last.priority, "Đã mua ${bought.size} lần") }
+            }
+        fun one(offer: Offer) = offer.product!!.quantity_step.let { if (java.math.BigDecimal.ONE.remainder(it.toBigDecimal()).signum() == 0) "1" else it }
+        // Two per category, so one cheap category cannot fill the list.
+        fun prefer(match: String, ids: java.sql.Array, reason: String) = if (found.size == 10) Unit else offers(match, ids).groupBy { it.product!!.category_id }.values.flatMap { it.take(2) }.forEach { suggest(it, one(it), Priority.OPTIONAL, reason) }
+        prefer("p.brand_id=ANY(?::text[])", brands, "Thương hiệu bạn ưa thích"); prefer("e.category_ids && ?::text[]", categories, "Nhóm hàng bạn ưa thích")
+        return SuggestionResult(found, plan.version)
     }
     private fun listWarnings(priced: PricedList, untouched: List<String>) = priced.state.review.view.warnings.filter { it.code !in setOf("OVER_BUDGET", "UNKNOWN_PRICE") } +
         listOfNotNull(ShoppingWarning("PRICE_NOT_COMPARABLE", "Một số món chưa có giá, hết hàng hoặc giá đã quá 7 ngày nên không được so sánh.", untouched).takeIf { untouched.isNotEmpty() })
@@ -292,10 +324,10 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
         }
     }
     /** Same visibility rules as the catalog page: active entries in the Plan's retailers/categories, legacy price scope hidden. */
-    private fun templateOffers(match: String, value: String, retailers: List<String>, plan: Plan): List<Offer> =
+    private fun templateOffers(match: String, retailers: List<String>, plan: Plan, vararg values: Any?): List<Offer> =
         query(c, """SELECT o.payload,p.payload AS product FROM catalog_entries e JOIN shopping_offers o ON o.kind='CATALOG' AND o.id=e.offer_id
             JOIN shopping_products p ON p.id=o.product_id WHERE e.active AND $match AND e.retailer_id=ANY(?::text[]) AND e.category_ids && ?::text[]
-            AND o.currency=? ORDER BY o.id""", value, c.createArrayOf("text", retailers.toTypedArray()), c.createArrayOf("text", plan.category_ids.toTypedArray()), plan.currency).use { s ->
+            AND o.currency=? ORDER BY o.id""", *values, c.createArrayOf("text", retailers.toTypedArray()), c.createArrayOf("text", plan.category_ids.toTypedArray()), plan.currency).use { s ->
             s.executeQuery().use { r -> buildList {
                 while (r.next()) {
                     var offer = shoppingJson.decodeFromString<Offer>(r.getString(1)).copy(product = shoppingJson.decodeFromString<Product>(r.getString(2)))

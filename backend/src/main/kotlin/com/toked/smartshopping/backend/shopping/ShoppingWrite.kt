@@ -274,6 +274,24 @@ class ShoppingWrite internal constructor(c: Connection, owner: UUID, clock: Cloc
         advance(p, PlanStatus.BUILDING_LIST, "OPTIMIZATION_ACCEPTED")
         return plan(id)
     }
+    /** API-SUGGEST-01. Items need a loaded catalog, so a Draft has nothing to suggest yet. */
+    fun createSuggestions(id: UUID, expected: Int): PlanRun {
+        val p = row(id); expect(p, expected); editable(p)
+        if (p.status == PlanStatus.DRAFT) throw ApiFailure(409, "INVALID_STATE")
+        val result = suggestions(id)
+        if (result.suggestions.isEmpty()) throw ApiFailure(422, "NO_VALID_OPTIONS")
+        return saveRun(p, "SUGGESTION", null, shoppingJson.encodeToJsonElement(result))
+    }
+    /** API-SUGGEST-03: only what the User ticked, all or nothing. */
+    fun acceptSuggestions(id: UUID, runId: UUID, expected: Int, chosen: List<String>): PlanView {
+        val p = row(id); val result = shoppingJson.decodeFromJsonElement<SuggestionResult>(liveRun(p, runId, "SUGGESTION")); expect(p, expected)
+        if (chosen.isEmpty() || chosen.distinct().size != chosen.size) invalid("suggestion_ids", "INVALID_SELECTION")
+        val picked = chosen.map { key -> result.suggestions.find { it.id == key } ?: invalid("suggestion_ids", "UNKNOWN_REFERENCE") }
+        return picked.fold(plan(id)) { view, s ->
+            try { addItem(id, view.plan.version, ItemInput(s.quantity, s.offer_ref, s.expected_offer_version, priority = s.priority)) }
+            catch (failure: ApiFailure) { throw if (failure.code in setOf("PRICE_CHANGED", "OFFER_UNAVAILABLE", "RESOURCE_NOT_FOUND")) ApiFailure(409, "RESULT_STALE") else failure }
+        }
+    }
     private fun replaceOffer(p: PlanRow, itemId: UUID, ref: OfferRef, version: String) {
         val chosen = try { chosenOffer(p, ref, version) } catch (_: ApiFailure) { throw ApiFailure(409, "RESULT_STALE") }
         if (!chosen.offer.comparable) throw ApiFailure(409, "RESULT_STALE")

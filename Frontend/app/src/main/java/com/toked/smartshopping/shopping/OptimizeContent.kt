@@ -19,30 +19,33 @@ import androidx.compose.ui.unit.dp
 import com.toked.smartshopping.R
 import java.math.BigDecimal
 
-/** "So sánh giỏ" (US-14) and "Tối ưu" (US-16/17). Totals are the server's; travel is shown apart and never added to them. */
+/** "So sánh giỏ" (US-14), "Tối ưu" (US-16/17) and "Gợi ý món" (SUGGEST-01). Totals are the server's; travel is shown apart and never added to them. */
 @Composable
 fun OptimizeContent(state: OptimizeUiState, references: PlanUiState, onAction: (OptimizeAction) -> Unit, modifier: Modifier = Modifier) {
     BackHandler { onAction(OptimizeAction.Close) }
     LocationRequest(state.locating) { onAction(OptimizeAction.Located(it)) }
     val view = state.view ?: return
-    val colors = MaterialTheme.colorScheme; val baskets = state.screen == OptimizeScreen.BASKETS
+    val colors = MaterialTheme.colorScheme; val baskets = state.screen == OptimizeScreen.BASKETS; val suggest = state.screen == OptimizeScreen.SUGGEST
     Surface(modifier.fillMaxSize(), color = colors.background) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton({ onAction(OptimizeAction.Close) }) { Icon(painterResource(R.drawable.ic_auth_arrow_back), "Quay lại") }
-                Text(if (baskets) "So sánh giỏ" else "Tối ưu danh sách", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text(if (baskets) "So sánh giỏ" else if (suggest) "Gợi ý món" else "Tối ưu danh sách", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             }
             LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("optimize-content"), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (!baskets) item { Modes(state, onAction) }
+                if (state.screen == OptimizeScreen.OPTIONS) item { Modes(state, onAction) }
                 state.message?.let { item { ListNotice(it) } }
                 state.error?.let { item { ListNotice(it, error = true) }; item { OutlinedButton({ onAction(OptimizeAction.Retry) }, Modifier.fillMaxWidth()) { Text("Thử lại") } } }
-                if (state.busy && state.run == null && state.baskets == null) item {
+                if (state.busy && state.run == null && state.baskets == null && state.suggestions == null) item {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { CircularProgressIndicator(Modifier.size(24.dp)); Text("Đang tính…") }
                 }
                 if (baskets) state.baskets?.let { result ->
                     items(result.baskets) { BasketCard(it, result, view, references) }
                     items(result.warnings) { ListNotice(it) }
+                } else if (suggest) state.suggestions?.let { run ->
+                    items(run.suggestions, key = { it.id }) { SuggestionCard(it, state, references, onAction) }
+                    items(run.warnings) { ListNotice(it) }
                 } else state.run?.let { run ->
                     items(run.options, key = { it.id }) { OptionCard(it, state, view, references, onAction) }
                     items(run.warnings) { ListNotice(it) }
@@ -51,9 +54,14 @@ fun OptimizeContent(state: OptimizeUiState, references: PlanUiState, onAction: (
             }
             Surface(shadowElevation = 3.dp, color = colors.surface) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    val sum = state.suggestions?.suggestions.orEmpty().filter { it.id in state.chosen }.fold(BigDecimal.ZERO) { total, s -> total + s.impact }
+                    val over = sum - view.plan.budgetSummary.remainingBudget.amount
+                    if (sum.signum() > 0 && over.signum() > 0) Text("Thêm các món này sẽ vượt ngân sách ${planMoney(over.toPlainString(), view.plan.budget.currency)}",
+                        Modifier.padding(bottom = 6.dp), style = MaterialTheme.typography.bodySmall, color = colors.error)
                     if (baskets) Button({ onAction(OptimizeAction.Optimize) }, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = !state.busy, shape = RoundedCornerShape(16.dp)) { Text("Tìm cách mua tốt hơn") }
                     else Button({ onAction(OptimizeAction.Accept) }, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = !state.busy && state.chosen.isNotEmpty(), shape = RoundedCornerShape(16.dp)) {
-                        Text(if (state.chosen.isEmpty()) "Chọn thay đổi muốn áp dụng" else "Áp dụng ${state.chosen.size} thay đổi")
+                        Text(if (suggest) (if (state.chosen.isEmpty()) "Chọn món muốn thêm" else "Thêm ${state.chosen.size} món · ${planMoney(sum.toPlainString(), view.plan.budget.currency)}")
+                            else if (state.chosen.isEmpty()) "Chọn thay đổi muốn áp dụng" else "Áp dụng ${state.chosen.size} thay đổi")
                     }
                 }
             }
@@ -118,6 +126,22 @@ fun OptimizeContent(state: OptimizeUiState, references: PlanUiState, onAction: (
                     }
                 }
                 if (state.chosen.size < option.actions.size) Text("Bạn chọn ${state.chosen.size}/${option.actions.size} thay đổi; tổng tiền sẽ được tính lại sau khi áp dụng.", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@Composable private fun SuggestionCard(suggestion: Suggestion, state: OptimizeUiState, references: PlanUiState, onAction: (OptimizeAction) -> Unit) {
+    val colors = MaterialTheme.colorScheme; val offer = suggestion.offer; val on = suggestion.id in state.chosen
+    Surface(shape = RoundedCornerShape(20.dp), color = colors.surfaceContainerLowest) {
+        Row(Modifier.fillMaxWidth().toggleable(on, enabled = !state.busy, role = Role.Checkbox) { onAction(OptimizeAction.Toggle(suggestion.id)) }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(on, null); Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(offer.product?.name ?: "Sản phẩm", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text("${suggestion.quantity.value} ${offer.product?.unit.orEmpty()} · ${planMoney(suggestion.impact.toPlainString(), offer.currency)}", style = MaterialTheme.typography.bodyMedium)
+                Text("${references.place(offer.storeId, offer.retailerId)} · ${priorityLabel(suggestion.priority)}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                Text(suggestion.reason, style = MaterialTheme.typography.labelLarge, color = colors.primary)
+                suggestion.warnings.forEach { Text(it.message, style = MaterialTheme.typography.bodySmall, color = colors.error) }
             }
         }
     }

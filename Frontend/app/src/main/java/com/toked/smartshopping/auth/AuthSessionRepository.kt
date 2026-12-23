@@ -80,6 +80,8 @@ class AuthSessionRepository(private val api: AuthGateway, private val store: Ses
     override suspend fun baskets(planId: String): BasketComparison = mutex.withLock { authorized { api.baskets(it, planId) } }
     override suspend fun optimize(planId: String, mutation: PlanMutation): OptimizationRun = mutex.withLock { authorized { api.optimize(it, planId, mutation) } }
     override suspend fun acceptOptimization(planId: String, runId: String, mutation: PlanMutation): ShoppingPlanView = mutex.withLock { authorized { api.acceptOptimization(it, planId, runId, mutation) } }
+    override suspend fun suggest(planId: String, mutation: PlanMutation): SuggestionRun = mutex.withLock { authorized { api.suggest(it, planId, mutation) } }
+    override suspend fun acceptSuggestions(planId: String, runId: String, mutation: PlanMutation): ShoppingPlanView = mutex.withLock { authorized { api.acceptSuggestions(it, planId, runId, mutation) } }
     override suspend fun createRoute(planId: String, mutation: PlanMutation): RouteRun = mutex.withLock { authorized { api.createRoute(it, planId, mutation) } }
     override suspend fun routeCandidates(planId: String, start: GeoPoint, radius: Int): RouteCandidates =
         mutex.withLock { authorized { api.routeCandidates(it, planId, start, radius) } }

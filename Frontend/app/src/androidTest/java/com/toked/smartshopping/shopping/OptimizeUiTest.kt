@@ -10,7 +10,7 @@ import org.junit.Rule
 import org.junit.Test
 import java.math.BigDecimal
 
-/** COMPARE-02 and OPTIMIZE-01/02 screens with fixed state; no backend needed. */
+/** COMPARE-02, OPTIMIZE-01/02 and SUGGEST-01 screens with fixed state; no backend needed. */
 class OptimizeUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private fun money(v: String) = Money("VND", BigDecimal(v))
@@ -32,6 +32,17 @@ class OptimizeUiTest {
         compose.onNodeWithText("260.000 ₫").assertIsDisplayed(); compose.onNodeWithText("Tạm tính 150.000 ₫").assertIsDisplayed(); compose.onNodeWithText("1/2 món có giá").assertIsDisplayed()
         compose.onNodeWithText("Thiếu: Bánh quy", substring = true).assertIsDisplayed(); compose.onNodeWithText("Rẻ nhất").assertDoesNotExist()
         compose.onNodeWithText("Tìm cách mua tốt hơn").performClick(); assertEquals(OptimizeAction.Optimize, actions.single())
+    }
+    @Test fun suggestionsSayWhyAndWarnBeforeGoingOverBudget() {
+        val actions = mutableListOf<OptimizeAction>()
+        val run = SuggestionRun("r", listOf(Suggestion("s1", offer("Sữa tươi", "r2", "30000"), Quantity.parse("2"), "ESSENTIAL", "Đã mua 3 lần", BigDecimal("60000"), emptyList())), emptyList())
+        var state by mutableStateOf(OptimizeUiState(OptimizeScreen.SUGGEST, view, suggestions = run))
+        compose.setContent { SmartShoppingTheme { OptimizeContent(state, refs, { actions += it }) } }
+        compose.onNodeWithText("Chọn món muốn thêm").assertIsNotEnabled(); compose.onNodeWithText("Đã mua 3 lần").assertIsDisplayed(); compose.onNodeWithText("WinMart · Thiết yếu").assertIsDisplayed()
+        compose.onNodeWithText("2 gói · 60.000 ₫").performClick(); assertEquals(OptimizeAction.Toggle("s1"), actions.last())
+        compose.runOnIdle { state = state.copy(chosen = setOf("s1")) }
+        compose.onNodeWithText("Thêm các món này sẽ vượt ngân sách 70.000 ₫").assertIsDisplayed()
+        compose.onNodeWithText("Thêm 1 món · 60.000 ₫").performClick(); assertEquals(OptimizeAction.Accept, actions.last())
     }
     @Test fun optionShowsEachChangeAndEssentialNeedsConfirmation() {
         val actions = mutableListOf<OptimizeAction>()

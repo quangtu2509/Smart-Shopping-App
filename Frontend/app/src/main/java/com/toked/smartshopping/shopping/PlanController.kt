@@ -73,6 +73,8 @@ sealed interface PlanAction {
     /** From the List: compare the basket at each place, or look for a better way to buy it. */
     data object CompareBaskets : PlanAction
     data object Optimize : PlanAction
+    /** SUGGEST-01, from the catalog or the List. */
+    data object Suggest : PlanAction
     data class Reuse(val template: ShoppingTemplate) : PlanAction
     data class ToggleMatch(val templateItemId: String) : PlanAction
     data class ChooseOffer(val templateItemId: String, val offerId: String) : PlanAction
@@ -101,7 +103,7 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
     }, onSessionEnded)
     val optimize = OptimizeController(gateway, scope, { view, applied ->
         catalog.sync(view); list.open(view, applied)
-        mutable.update { it.copy(saved = view, draft = PlanDraft.from(view.plan)) }
+        mutable.update { it.copy(saved = view, draft = PlanDraft.from(view.plan), listOpen = it.listOpen || applied != null) }
     }, onSessionEnded)
     private var referenceJob: Job? = null
     private var listJob: Job? = null
@@ -163,6 +165,7 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
             PlanAction.OpenRoute -> state.value.saved?.takeIf { it.plan.status == PlanState.FINALIZED }?.let(route::open)
             PlanAction.CompareBaskets -> state.value.saved?.let { optimize.open(it, OptimizeScreen.BASKETS) }
             PlanAction.Optimize -> state.value.saved?.let { optimize.open(it, OptimizeScreen.OPTIONS) }
+            PlanAction.Suggest -> state.value.saved?.let { optimize.open(it, OptimizeScreen.SUGGEST) }
             PlanAction.SaveTemplate -> state.value.saved?.let { session.onAction(SessionAction.AskTemplate(planId = it.plan.id)) }
             is PlanAction.Reuse -> if (!state.value.saving) {
                 mutable.update { PlanUiState(step = PlanStep.BUDGET, plans = it.plans, nextCursor = it.nextCursor, template = action.template) }

@@ -147,6 +147,7 @@ private fun LazyListScope.selectedList(view: ShoppingPlanView, references: PlanU
     }
     // A Draft whose catalog never loaded does not accept items yet (API-LIST-02 INVALID_STATE).
     if (view.plan.status != PlanState.DRAFT) item {
+        OutlinedButton({ onPlanAction(PlanAction.Suggest) }, Modifier.fillMaxWidth(), enabled = !state.busy, shape = RoundedCornerShape(14.dp)) { Text("Gợi ý món") }
         TextButton({ onAction(ListAction.EditCustom(CustomItem())) }, Modifier.fillMaxWidth(), enabled = !state.busy) { Text("+ Tự nhập món không có trong danh mục") }
     }
 }

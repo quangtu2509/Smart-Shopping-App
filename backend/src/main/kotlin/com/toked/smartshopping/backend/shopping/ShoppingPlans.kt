@@ -418,6 +418,18 @@ class ShoppingPlans(db: Database, auth: AuthService) {
         MutationResult(200, shoppingJson.encodeToJsonElement(acceptOptimization(parseId(id), parseId(runId), version(body), string(body["option_id"], "option_id"),
             ids(body["action_ids"], "action_ids"), ids(body["confirmed_essential_action_ids"], "confirmed_essential_action_ids"))))
     }
+    /** API-SUGGEST-01..03. */
+    fun createSuggestions(access: String, id: String, key: String?, body: JsonObject): MutationResult = data.mutate(access, MutationRequest("POST", "/plans/$id/suggestion-runs", key.orEmpty(), body)) {
+        allowed(body, setOf("expected_version"))
+        val run = createSuggestions(parseId(id), version(body))
+        MutationResult(202, shoppingJson.encodeToJsonElement(run), "/api/v1/plans/$id/suggestion-runs/${run.id}")
+    }
+    fun suggestionRun(access: String, planId: String, runId: String): PlanRun = data.read(access) { planRun(parseId(planId), parseId(runId), "SUGGESTION") }
+    fun acceptSuggestions(access: String, id: String, runId: String, key: String?, body: JsonObject): MutationResult = data.mutate(access,
+        MutationRequest("POST", "/plans/$id/suggestion-runs/$runId/accept", key.orEmpty(), body)) {
+        allowed(body, setOf("expected_version", "suggestion_ids"))
+        MutationResult(200, shoppingJson.encodeToJsonElement(acceptSuggestions(parseId(id), parseId(runId), version(body), ids(body["suggestion_ids"], "suggestion_ids"))))
+    }
     /** API-ROUTE-02. */
     fun routeRun(access: String, planId: String, runId: String): RouteRun = data.read(access) { routeRun(parseId(planId), parseId(runId)) }
     private fun coordinate(value: JsonElement?, field: String): Coordinate {

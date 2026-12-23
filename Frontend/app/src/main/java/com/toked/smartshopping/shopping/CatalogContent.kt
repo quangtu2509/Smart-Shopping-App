@@ -36,7 +36,7 @@ import java.math.RoundingMode
 @Composable
 fun CatalogContent(state: CatalogUiState, references: PlanUiState, onAction: (CatalogAction)->Unit, onBack: ()->Unit,
     modifier: Modifier=Modifier, imageContent: @Composable (Offer,Modifier)->Unit = { offer,imageModifier -> CatalogImage(offer,imageModifier) },
-    onOpenList: ()->Unit = {}, onAddCustom: ()->Unit = {}, onOpenStore: (PlanStore)->Unit = {},
+    onOpenList: ()->Unit = {}, onAddCustom: ()->Unit = {}, onOpenStore: (PlanStore)->Unit = {}, onSuggest: ()->Unit = {},
     /** Set while shopping (SESSION-03): choosing an offer for the running Session, so the finalized list's actions are hidden. */
     pickTitle: String? = null) {
     BackHandler(onBack=onBack)
@@ -110,6 +110,7 @@ fun CatalogContent(state: CatalogUiState, references: PlanUiState, onAction: (Ca
                         if(pickTitle==null) TextButton({onAction(CatalogAction.Refresh)},enabled=!state.refreshing && state.retrySeconds==0) {
                             Text(when { state.refreshing -> "Đang cập nhật…";state.retrySeconds>0 -> "Thử lại sau ${state.retrySeconds}s";state.pending!=null -> "Thử cập nhật lại";else -> "Cập nhật sản phẩm" })
                         }
+                        if(pickTitle==null && plan!=null && plan.status!=PlanState.DRAFT) TextButton(onSuggest,enabled=!state.refreshing && state.adding==null) { Text("Gợi ý món") }
                     }
                 }
                 if(state.loading || state.refreshing) item {

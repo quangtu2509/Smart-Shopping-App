@@ -78,6 +78,9 @@ data class OptimizationAction(val id: String, val kind: String, val itemId: Stri
 data class OptimizationOption(val id: String, val rank: Int, val actions: List<OptimizationAction>, val offers: Map<String, Offer?>, val summary: BudgetSummary,
     val savings: BigDecimal?, val storeCount: Int, val meters: Double?, val seconds: Double?, val assumptions: List<String>)
 data class OptimizationRun(val id: String, val options: List<OptimizationOption>, val warnings: List<String>)
+/** API-SUGGEST-01: `impact` is what choosing it adds to the List's total. */
+data class Suggestion(val id: String, val offer: Offer, val quantity: Quantity, val priority: String, val reason: String, val impact: BigDecimal, val warnings: List<ShoppingWarning>)
+data class SuggestionRun(val id: String, val suggestions: List<Suggestion>, val warnings: List<String>)
 class InvalidShoppingResponse : Exception("Invalid shopping response")
 
 /** Decodes server totals; Android never replaces them with a separate budget calculation. */
@@ -184,6 +187,13 @@ object ShoppingContracts {
             OptimizationOption(text(o,"id"),integer(o,"rank"),actions,
                 array(o,"allocations") { text(it,"item_id") to if (it.isNull("price_snapshot")) null else offer(it.getJSONObject("price_snapshot")) }.toMap(),
                 summary(summary,text(summary,"currency")),optional(o,"savings")?.let { decimal(it,true) },integer(o,"store_count"),number("distance_meters"),number("duration_seconds"),strings(o.getJSONArray("assumptions")))
+        },array(result,"warnings") { text(it,"message") })
+    }
+    internal fun suggestionRun(json: JSONObject): SuggestionRun {
+        require(text(json,"status")=="SUCCEEDED")
+        val result = json.getJSONObject("result")
+        return SuggestionRun(text(json,"id"),array(result,"suggestions") { s ->
+            Suggestion(text(s,"id"),offer(s.getJSONObject("offer")),Quantity.parse(text(s,"quantity")),text(s,"priority"),text(s,"reason"),decimal(text(s,"budget_impact"),false),warnings(s))
         },array(result,"warnings") { text(it,"message") })
     }
     internal fun itemProposal(json: JSONObject) = ItemProposal(text(json,"id"),integer(json,"input_version"),flag(json,"route_recalculation_required"),warnings(json))

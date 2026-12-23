@@ -136,6 +136,10 @@ import kotlinx.serialization.Serializable
     val budget_summary: BudgetSummary, val savings: String?, val store_count: Int, val distance_meters: Double?, val duration_seconds: Double?,
     val assumptions: List<String>, val warnings: List<ShoppingWarning> = emptyList())
 @Serializable data class OptimizationResult(val input_version: Int, val options: List<OptimizationOption>, val warnings: List<ShoppingWarning>)
+/** API-SUGGEST-01. Only catalog offers of the Plan's places; `reason` says why it is suggested, `budget_impact` is price × quantity. */
+@Serializable data class Suggestion(val id: String, val offer_ref: OfferRef, val expected_offer_version: String, val product: Product, val quantity: String, val priority: Priority,
+    val reason: String, val budget_impact: String, val warnings: List<ShoppingWarning>, val offer: Offer)
+@Serializable data class SuggestionResult(val suggestions: List<Suggestion>, val input_version: Int, val warnings: List<ShoppingWarning> = emptyList())
 /** Run of kind OPTIMIZATION or SUGGESTION. It is computed before the 202 answer, so it never waits in QUEUED. */
 @Serializable data class PlanRun(val id: String, val kind: String, val resource_id: String, val status: String, val input_version: Int,
     val result: kotlinx.serialization.json.JsonObject?, val error: RunError? = null, val created_at: String, val expires_at: String)

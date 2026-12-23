@@ -38,7 +38,8 @@ fun PlanContent(state: PlanUiState, onAction: (PlanAction) -> Unit, modifier: Mo
     list: ListUiState = ListUiState(), onListAction: (ListAction)->Unit = {}, onOpenStore: (PlanStore)->Unit = {}) {
     if(state.listOpen) { ListContent(list,state,onListAction,onAction,modifier);return }
     if(state.catalogOpen) { CatalogContent(catalog,state,onCatalogAction,{onAction(PlanAction.Back)},modifier,onOpenList={onAction(PlanAction.OpenList)},
-        onAddCustom={onAction(PlanAction.OpenList);onListAction(ListAction.EditCustom(CustomItem(name=catalog.filter.query)))},onOpenStore=onOpenStore);return }
+        onAddCustom={onAction(PlanAction.OpenList);onListAction(ListAction.EditCustom(CustomItem(name=catalog.filter.query)))},onOpenStore=onOpenStore,
+        onSuggest={onAction(PlanAction.Suggest)});return }
     BackHandler { onAction(PlanAction.Back) }
     val colors = MaterialTheme.colorScheme
     val number = when (state.step) { PlanStep.BUDGET -> 1; PlanStep.STORES -> 2; PlanStep.CATEGORIES -> 3; PlanStep.CLOSED, PlanStep.DETAIL -> 0 }

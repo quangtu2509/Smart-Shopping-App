@@ -322,6 +322,21 @@ fun Application.authModule(service: AuthService, flows: AuthFlows? = null, catal
                 val result = withContext(Dispatchers.IO) { plans.routeRun(bearer(call), call.parameters["plan_id"]!!, call.parameters["run_id"]!!) }
                 call.respond(Envelope(result, meta(call)))
             }
+            post("/plans/{plan_id}/suggestion-runs") {
+                val access = bearer(call); val b = body(call, setOf("expected_version"), stringsOnly = false)
+                val result = withContext(Dispatchers.IO) { plans.createSuggestions(access, call.parameters["plan_id"]!!, call.request.headers["Idempotency-Key"], b) }
+                result.location?.let { call.response.header(HttpHeaders.Location, it) }
+                call.respond(HttpStatusCode.Accepted, Envelope(result.data, meta(call)))
+            }
+            get("/plans/{plan_id}/suggestion-runs/{run_id}") {
+                val result = withContext(Dispatchers.IO) { plans.suggestionRun(bearer(call), call.parameters["plan_id"]!!, call.parameters["run_id"]!!) }
+                call.respond(Envelope(result, meta(call)))
+            }
+            post("/plans/{plan_id}/suggestion-runs/{run_id}/accept") {
+                val access = bearer(call); val b = body(call, setOf("expected_version", "suggestion_ids"), stringsOnly = false)
+                val result = withContext(Dispatchers.IO) { plans.acceptSuggestions(access, call.parameters["plan_id"]!!, call.parameters["run_id"]!!, call.request.headers["Idempotency-Key"], b) }
+                call.respond(Envelope(result.data, meta(call)))
+            }
             get("/plans/{plan_id}/basket-comparisons") {
                 val result = withContext(Dispatchers.IO) { plans.baskets(bearer(call), call.parameters["plan_id"]!!) }
                 call.respond(Envelope(result, meta(call)))

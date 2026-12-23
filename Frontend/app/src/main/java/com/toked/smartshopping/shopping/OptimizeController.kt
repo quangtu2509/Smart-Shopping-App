@@ -9,12 +9,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
-enum class OptimizeScreen { CLOSED, BASKETS, OPTIONS }
-/** COMPARE-02 and OPTIMIZE-01/02. Nothing here changes the Plan until the User accepts the ticked proposals. */
+enum class OptimizeScreen { CLOSED, BASKETS, OPTIONS, SUGGEST }
+/** COMPARE-02, OPTIMIZE-01/02 and SUGGEST-01. Nothing here changes the Plan until the User accepts the ticked proposals. */
 data class OptimizeUiState(
     val screen: OptimizeScreen = OptimizeScreen.CLOSED, val view: ShoppingPlanView? = null, val baskets: BasketComparison? = null,
     val mode: String = "BALANCED", val start: GeoPoint? = null, val locating: Boolean = false, val run: OptimizationRun? = null,
-    val optionId: String? = null, val chosen: Set<String> = emptySet(),
+    val optionId: String? = null, val suggestions: SuggestionRun? = null,
+    /** Ticked change ids of the option, or ticked suggestion ids. */
+    val chosen: Set<String> = emptySet(),
     /** Asking for the explicit confirmation that changes to Essential items need. */
     val confirm: Boolean = false,
     val busy: Boolean = false, val error: String? = null, val message: String? = null,
@@ -80,11 +82,14 @@ class OptimizeController(private val gateway: PlanGateway, private val scope: Co
     private fun load(message: String? = null) {
         val s = state.value; val plan = s.view?.plan ?: return
         job?.cancel()
-        mutable.update { it.copy(busy = true, run = null, optionId = null, chosen = emptySet(), error = null, message = message) }
+        mutable.update { it.copy(busy = true, run = null, suggestions = null, optionId = null, chosen = emptySet(), error = null, message = message) }
         job = scope.launch { guarded {
             if (s.screen == OptimizeScreen.BASKETS) {
                 val baskets = gateway.baskets(plan.id); currentCoroutineContext().ensureActive()
                 mutable.update { it.copy(busy = false, baskets = baskets) }
+            } else if (s.screen == OptimizeScreen.SUGGEST) {
+                val run = gateway.suggest(plan.id, PlanMutation(UUID.randomUUID().toString(), JSONObject().put("expected_version", plan.version).toString(), plan.id)); currentCoroutineContext().ensureActive()
+                mutable.update { it.copy(busy = false, suggestions = run) }
             } else {
                 val body = JSONObject().put("expected_version", plan.version).put("mode", s.mode)
                 s.start?.let { body.put("start_location", JSONObject().put("latitude", it.latitude).put("longitude", it.longitude)) }
@@ -94,16 +99,19 @@ class OptimizeController(private val gateway: PlanGateway, private val scope: Co
         } }
     }
     private fun accept() {
-        val s = state.value; val plan = s.view?.plan ?: return; val run = s.run ?: return; val option = s.option ?: return
+        val s = state.value; val plan = s.view?.plan ?: return; val suggested = s.suggestions; val option = s.option; val runId = (suggested?.id ?: s.run?.id) ?: return
         if (s.busy || s.chosen.isEmpty()) return
-        val body = JSONObject().put("expected_version", plan.version).put("option_id", option.id).put("action_ids", JSONArray(option.actions.map { it.id }.filter { it in s.chosen }))
-            .put("confirmed_essential_action_ids", JSONArray(s.essential.map { it.id })).toString()
+        val json = JSONObject().put("expected_version", plan.version)
+        if (suggested != null) json.put("suggestion_ids", JSONArray(suggested.suggestions.map { it.id }.filter { it in s.chosen }))
+        else json.put("option_id", (option ?: return).id).put("action_ids", JSONArray(option.actions.map { it.id }.filter { it in s.chosen }))
+            .put("confirmed_essential_action_ids", JSONArray(s.essential.map { it.id }))
+        val body = json.toString()
         val mutation = pending?.takeIf { it.body == body && it.planId == plan.id } ?: PlanMutation(UUID.randomUUID().toString(), body, plan.id).also { pending = it }
         mutable.update { it.copy(busy = true, error = null, message = null) }
         job = scope.launch { guarded {
-            val view = gateway.acceptOptimization(plan.id, run.id, mutation); currentCoroutineContext().ensureActive()
+            val view = if (suggested != null) gateway.acceptSuggestions(plan.id, runId, mutation) else gateway.acceptOptimization(plan.id, runId, mutation); currentCoroutineContext().ensureActive()
             pending = null; mutable.value = OptimizeUiState(start = s.start)
-            onPlan(view, "Đã áp dụng ${s.chosen.size} thay đổi. Kiểm tra lại danh sách rồi chốt.")
+            onPlan(view, if (suggested != null) "Đã thêm ${s.chosen.size} món gợi ý." else "Đã áp dụng ${s.chosen.size} thay đổi. Kiểm tra lại danh sách rồi chốt.")
         } }
     }
     private suspend fun guarded(block: suspend () -> Unit) {
@@ -113,6 +121,7 @@ class OptimizeController(private val gateway: PlanGateway, private val scope: Co
             val code = (failure as? AuthFailure.Http)?.code
             if (code == "VERSION_CONFLICT" || code == "RESULT_STALE") { reload(); return }
             mutable.update { it.copy(busy = false, error = when {
+                code == "NO_VALID_OPTIONS" && it.screen == OptimizeScreen.SUGGEST -> "Chưa có gợi ý: chưa có lịch sử mua hay sở thích phù hợp, hoặc giá đã quá 7 ngày."
                 code == "EMPTY_LIST" -> "Danh sách đang trống. Thêm sản phẩm trước."
                 code == "INVALID_STATE" -> "Kế hoạch đã chốt hoặc không còn chỉnh sửa được."
                 failure is AuthFailure.Http -> "Chưa thực hiện được (${failure.status} ${failure.code})."
