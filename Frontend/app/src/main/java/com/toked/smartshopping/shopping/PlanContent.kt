@@ -22,6 +22,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -279,10 +280,12 @@ private fun PlaceOption(title: String, detail: String, checked: Boolean, role: R
 
 @Composable
 private fun SearchField(value: String, label: String, enabled: Boolean, onChange: (String) -> Unit) {
+    val focus = LocalFocusManager.current
     OutlinedTextField(value, { onChange(it.take(200)) }, Modifier.fillMaxWidth(), label = { Text(label) }, enabled = enabled, singleLine = true,
         shape = RoundedCornerShape(16.dp), leadingIcon = { Icon(painterResource(R.drawable.ic_catalog_search), null, Modifier.size(20.dp)) },
         trailingIcon = if (value.isEmpty()) null else ({ TextButton({ onChange("") }, enabled = enabled) { Text("Xóa") } }),
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search))
+        // Results filter while typing but sit behind a tall keyboard: the search key closes it.
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }))
 }
 
 private const val CATEGORY_PREVIEW = 12

@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -67,9 +68,10 @@ fun CatalogContent(state: CatalogUiState, references: PlanUiState, onAction: (Ca
                 }
                 item {
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
+                        val focus=LocalFocusManager.current
                         OutlinedTextField(state.search,{onAction(CatalogAction.Query(it))},Modifier.weight(1f),singleLine=true,
                             placeholder={Text("Tìm sản phẩm")},leadingIcon={Icon(painterResource(R.drawable.ic_catalog_search),null)},shape=RoundedCornerShape(16.dp),
-                            keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={onAction(CatalogAction.Search)}))
+                            keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={focus.clearFocus();onAction(CatalogAction.Search)}))
                         IconButton({onAction(CatalogAction.Search)}) { Icon(painterResource(R.drawable.ic_auth_arrow_forward),"Tìm sản phẩm") }
                     }
                 }

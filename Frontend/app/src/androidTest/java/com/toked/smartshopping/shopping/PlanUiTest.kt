@@ -138,6 +138,8 @@ class PlanUiTest {
         button("Tạo kế hoạch & xem sản phẩm").fullyVisible()
         compose.onNodeWithText("Cửa hàng A · Cả chuỗi").assertExists()
         picture("categories-light")
+        val search = compose.onNode(hasSetTextAction()).performScrollTo()
+        search.performTextInput("do dung"); search.performImeAction(); search.assertIsNotFocused()
         compose.onNodeWithText("Đồ dùng gia đình").performScrollTo().performClick()
         assertTrue("home" in state.draft.categoryIds)
         button("Tạo kế hoạch & xem sản phẩm").performClick(); assertEquals(1, saves)
