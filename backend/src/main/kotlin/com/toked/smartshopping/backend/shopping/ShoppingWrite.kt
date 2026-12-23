@@ -110,7 +110,7 @@ class ShoppingWrite internal constructor(c: Connection, owner: UUID, clock: Cloc
             audit(id, "PLAN_DELETED", p.version + 1)
             return
         }
-        for (table in listOf("shopping_template_runs", "shopping_artifacts", "shopping_items", "shopping_plan_categories", "shopping_plan_selections"))
+        for (table in listOf("shopping_template_runs", "shopping_runs", "shopping_artifacts", "shopping_items", "shopping_plan_categories", "shopping_plan_selections"))
             execute(c, "DELETE FROM $table WHERE plan_id=?", id)
         execute(c, "DELETE FROM shopping_plans WHERE id=? AND owner_id=?", id, owner)
         audit(id, "PLAN_DELETED", p.version + 1)
@@ -154,10 +154,7 @@ class ShoppingWrite internal constructor(c: Connection, owner: UUID, clock: Cloc
         if (offer.stock_status == StockStatus.OUT_OF_STOCK) throw ApiFailure(409, "OFFER_UNAVAILABLE")
         if (offer.currency != p.currency) invalid("currency", "CURRENCY_MISMATCH")
         // A branch also accepts its chain's retailer-scoped offers; the catalog lists them with RETAILER_PRICE_NOT_STORE_CONFIRMED.
-        val inContext = selections(id).any { selection ->
-            if (selection.store_id != null) selection.store_id == offer.store_id || (offer.store_id == null && selection.retailer_id != null && selection.retailer_id == offer.retailer_id)
-            else selection.retailer_id != null && selection.retailer_id == offer.retailer_id
-        }
+        val inContext = selections(id).any { it.covers(offer) }
         val planCategories = categories(id)
         // Same rule as the catalog page: a CATALOG offer is in context when any of its entry categories overlaps the Plan,
         // not only the product's first (primary) category.
@@ -232,6 +229,58 @@ class ShoppingWrite internal constructor(c: Connection, owner: UUID, clock: Cloc
         execute(c, "INSERT INTO shopping_revision_validity(plan_id,revision,status) VALUES (?,?,'CURRENT')", id, finalized.revision)
         return snapshot
     }
+    private fun saveRefreshed(id: UUID, state: ReviewState) = state.refreshed.forEach { (itemId, offer) ->
+        execute(c, "UPDATE shopping_items SET selected_price_snapshot=?::jsonb WHERE plan_id=? AND id=?", shoppingJson.encodeToString(offer), id, UUID.fromString(itemId))
+    }
+    private fun saveRun(p: PlanRow, kind: String, reviewId: String?, payload: JsonElement): PlanRun {
+        val runId = registerArtifact(p.id, p.version, kind, "SUCCEEDED")
+        execute(c, "INSERT INTO shopping_runs(id,plan_id,owner_id,review_id,payload,created_at) VALUES (?,?,?,?,?::jsonb,?)",
+            runId, p.id, owner, reviewId, payload.toString(), clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MILLIS))
+        return planRun(p.id, runId, kind)
+    }
+    /** A run that no longer describes the Plan can be read but not accepted. */
+    private fun liveRun(p: PlanRow, runId: UUID, kind: String): JsonObject = planRun(p.id, runId, kind).let { run ->
+        run.result.takeIf { run.input_version == p.version && clock.instant().isBefore(Instant.parse(run.expires_at)) } ?: throw ApiFailure(409, "RESULT_STALE")
+    }
+    /** API-OPT-01. Saves a proposal only; the list does not change. */
+    fun createOptimization(id: UUID, expected: Int, mode: String, travel: Map<Set<String>, com.toked.smartshopping.backend.map.Leg>): PlanRun {
+        val p = row(id); expect(p, expected)
+        val (reviewId, result) = optimization(id, mode, travel)
+        return saveRun(p, "OPTIMIZATION", reviewId, shoppingJson.encodeToJsonElement(result))
+    }
+    /** API-OPT-03: only the actions the User chose, all or nothing. */
+    fun acceptOptimization(id: UUID, runId: UUID, expected: Int, optionId: String, actionIds: List<String>, confirmedEssential: List<String>): PlanView {
+        val p = row(id)
+        val result = shoppingJson.decodeFromJsonElement<OptimizationResult>(liveRun(p, runId, "OPTIMIZATION"))
+        expect(p, expected); editable(p)
+        val option = result.options.find { it.id == optionId } ?: invalid("option_id", "UNKNOWN_REFERENCE")
+        if (actionIds.isEmpty() || actionIds.distinct().size != actionIds.size) invalid("action_ids", "INVALID_SELECTION")
+        val actions = actionIds.map { actionId -> option.actions.find { it.id == actionId } ?: invalid("action_ids", "UNKNOWN_REFERENCE") }
+        val unconfirmed = actions.filter { it.requires_essential_confirmation && it.id !in confirmedEssential }
+        if (unconfirmed.isNotEmpty()) throw ApiFailure(409, "ESSENTIAL_CONFIRMATION_REQUIRED", details = buildJsonObject { putJsonArray("action_ids") { unconfirmed.forEach { add(it.id) } } })
+        val state = reviewState(id, clock.instant())
+        val stored = query(c, "SELECT review_id FROM shopping_runs WHERE id=?", runId).use { s -> s.executeQuery().use { r -> r.next(); r.getString(1) } }
+        if (state.review.review_id != stored) throw ApiFailure(409, "RESULT_STALE")
+        // The totals shown with the option used these prices.
+        saveRefreshed(id, state)
+        actions.forEach { action ->
+            val itemId = UUID.fromString(action.item_id)
+            when (action.kind) {
+                ActionKind.REMOVE_ITEM -> execute(c, "DELETE FROM shopping_items WHERE plan_id=? AND id=?", id, itemId)
+                ActionKind.REDUCE_QUANTITY -> execute(c, "UPDATE shopping_items SET quantity=? WHERE plan_id=? AND id=?", action.quantity!!.toBigDecimal(), id, itemId)
+                ActionKind.REPLACE_OFFER, ActionKind.REALLOCATE_STORE -> replaceOffer(p, itemId, action.offer_ref!!, option.allocations.first { it.item_id == action.item_id }.price_snapshot!!.version)
+            }
+        }
+        advance(p, PlanStatus.BUILDING_LIST, "OPTIMIZATION_ACCEPTED")
+        return plan(id)
+    }
+    private fun replaceOffer(p: PlanRow, itemId: UUID, ref: OfferRef, version: String) {
+        val chosen = try { chosenOffer(p, ref, version) } catch (_: ApiFailure) { throw ApiFailure(409, "RESULT_STALE") }
+        if (!chosen.offer.comparable) throw ApiFailure(409, "RESULT_STALE")
+        execute(c, """UPDATE shopping_items SET product_id=?,custom_name=?,offer_kind=?,offer_id=?,quantity_step=?,unit=?,product_snapshot=?::jsonb,store_snapshot=?::jsonb,
+            selected_price_snapshot=?::jsonb WHERE plan_id=? AND id=?""", chosen.product?.id, chosen.customName.takeIf { chosen.product == null }, ref.kind.name, ref.id, chosen.step.toBigDecimal(), chosen.unit,
+            chosen.product?.let { shoppingJson.encodeToString(it) }, chosen.store?.let { shoppingJson.encodeToString(it) }, shoppingJson.encodeToString(chosen.offer), p.id, itemId)
+    }
     /** API-FINAL-02 for a direct List review (no optimization option). Totals come from the server, never the client. */
     fun finalize(id: UUID, expected: Int, reviewId: String, confirmPriceChanges: Boolean): FinalizedPlan {
         val p = row(id); expect(p, expected)
@@ -239,9 +288,7 @@ class ShoppingWrite internal constructor(c: Connection, owner: UUID, clock: Cloc
         if (state.review.review_id != reviewId) throw ApiFailure(409, "PRICE_CHANGED")
         if (!state.review.can_finalize) throw ApiFailure(422, "STORE_LIMIT_EXCEEDED")
         if (state.review.price_changed_item_ids.isNotEmpty() && !confirmPriceChanges) throw ApiFailure(409, "PRICE_CONFIRMATION_REQUIRED")
-        state.refreshed.forEach { (itemId, offer) ->
-            execute(c, "UPDATE shopping_items SET selected_price_snapshot=?::jsonb WHERE plan_id=? AND id=?", shoppingJson.encodeToString(offer), id, UUID.fromString(itemId))
-        }
+        saveRefreshed(id, state)
         val snapshot = appendRevision(id, expected)
         val view = plan(id)
         return FinalizedPlan(view.plan, snapshot.plan.revision, snapshot.finalized_at, snapshot.allocations,

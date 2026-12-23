@@ -55,22 +55,38 @@ class RoutePlanner(private val provider: MapProvider, private val mode: String =
         if (groups.isEmpty()) throw RouteUnavailable("NO_STORE_FOUND", missing)
 
         val points = groups.flatten()
-        // Row 0 is the start; row i+1 / column i is points[i].
-        val locations = points.map { it.location }
-        val matrix = provider.matrix(listOf(start) + locations, locations, mode)
-        var best: Pair<List<StopCandidate>, Double>? = null
+        val order = best(groups, points, matrix(start, points))?.first ?: throw RouteUnavailable("ROUTE_UNAVAILABLE", missing)
+        val line = provider.route(listOf(start) + order.map { it.location }, mode) ?: throw RouteUnavailable("ROUTE_UNAVAILABLE", missing)
+        return PlannedRoute(order.zip(line.legs) { stop, leg -> PlannedStop(stop, leg) }, line, missing)
+    }
+
+    /** OPTIMIZE-02: road distance and time from the start through every set of places, from one matrix. A set that cannot be reached is left out. */
+    suspend fun estimates(start: Coordinate, targets: List<StopTarget>): Map<Set<String>, Leg> {
+        val groups = candidates(start, targets, perRetailer = candidatesPerRetailer).filter { it.isNotEmpty() }
+        val points = groups.flatten()
+        if (points.isEmpty()) return emptyMap()
+        val matrix = matrix(start, points)
+        return (1 until (1 shl groups.size)).map { mask -> groups.filterIndexed { i, _ -> mask shr i and 1 == 1 } }.mapNotNull { set ->
+            best(set, points, matrix)?.let { (_, leg) -> set.map { it.first().retailerId }.toSet() to leg }
+        }.toMap()
+    }
+
+    /** Row 0 is the start; row i+1 / column i is points[i]. */
+    private suspend fun matrix(start: Coordinate, points: List<StopCandidate>) = points.map { it.location }.let { provider.matrix(listOf(start) + it, it, mode) }
+
+    /** One branch per group and the order with the least time. */
+    private fun best(groups: List<List<StopCandidate>>, points: List<StopCandidate>, matrix: List<List<Leg?>>): Pair<List<StopCandidate>, Leg>? {
+        var best: Pair<List<StopCandidate>, Leg>? = null
         for (choice in choices(groups)) for (order in permutations(choice)) {
-            var from = 0; var total = 0.0
+            var from = 0; var distance = 0.0; var duration = 0.0
             val feasible = order.all { stop ->
                 val to = points.indexOf(stop)
                 val leg = matrix[from][to] ?: return@all false
-                total += leg.durationSeconds; from = to + 1; true
+                distance += leg.distanceMeters; duration += leg.durationSeconds; from = to + 1; true
             }
-            if (feasible && (best == null || total < best.second)) best = order to total
+            if (feasible && (best == null || duration < best.second.durationSeconds)) best = order to Leg(distance, duration)
         }
-        val order = best?.first ?: throw RouteUnavailable("ROUTE_UNAVAILABLE", missing)
-        val line = provider.route(listOf(start) + order.map { it.location }, mode) ?: throw RouteUnavailable("ROUTE_UNAVAILABLE", missing)
-        return PlannedRoute(order.zip(line.legs) { stop, leg -> PlannedStop(stop, leg) }, line, missing)
+        return best
     }
 
     private fun choices(groups: List<List<StopCandidate>>): List<List<StopCandidate>> =

@@ -66,6 +66,10 @@ interface PlanGateway : CatalogGateway {
     suspend fun createRoute(planId: String, mutation: PlanMutation): RouteRun = throw AuthFailure.Unconfigured()
     /** Branches of each retailer near `start` (read-only); `radius` is 10000 or the wider 25000. */
     suspend fun routeCandidates(planId: String, start: GeoPoint, radius: Int): RouteCandidates = throw AuthFailure.Unconfigured()
+    /** API-COMPARE-02 and API-OPT-01/03; the run is computed before the answer. */
+    suspend fun baskets(planId: String): BasketComparison = throw AuthFailure.Unconfigured()
+    suspend fun optimize(planId: String, mutation: PlanMutation): OptimizationRun = throw AuthFailure.Unconfigured()
+    suspend fun acceptOptimization(planId: String, runId: String, mutation: PlanMutation): ShoppingPlanView = throw AuthFailure.Unconfigured()
     /** API-MAP-01/03/04: exploring without a Plan. */
     suspend fun geocode(query: String, bias: GeoPoint?): List<AddressOption> = throw AuthFailure.Unconfigured()
     suspend fun mapStores(area: MapArea, retailerIds: List<String>): PlanStorePage = throw AuthFailure.Unconfigured()
@@ -143,6 +147,8 @@ internal object PlanDecoders {
     fun itemProposal(raw: String): ItemProposal = decode { ShoppingContracts.itemProposal(data(raw)) }
     fun routeProposal(raw: String): RouteProposal = decode { ShoppingContracts.routeProposal(data(raw)) }
     fun comparisons(raw: String): ComparisonPage = decode { ShoppingContracts.comparisons(data(raw)) }
+    fun baskets(raw: String): BasketComparison = decode { ShoppingContracts.baskets(data(raw)) }
+    fun optimizationRun(raw: String): OptimizationRun = decode { ShoppingContracts.optimizationRun(data(raw)) }
     fun routeRun(raw: String): RouteRun = decode { ShoppingContracts.routeRun(data(raw)) }
     fun routeCandidates(raw: String): RouteCandidates = decode { ShoppingContracts.routeCandidates(data(raw)) }
     fun templates(raw: String): TemplatePage = decode { data(raw).let { TemplatePage(items(it, ShoppingContracts::template), cursor(it)) } }

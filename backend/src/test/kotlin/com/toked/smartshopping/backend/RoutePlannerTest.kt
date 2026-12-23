@@ -49,6 +49,13 @@ class RoutePlannerTest {
         assertEquals(listOf("rb", "ra"), route.stops.map { it.candidate.retailerId })
     }
 
+    @Test fun estimatesEverySetOfPlacesFromOneMatrix() = runBlocking {
+        val map = FakeMap(mapOf("A" to listOf(place("a", 10.1, 1.0)), "B" to listOf(place("b", 10.2, 1.0))), unreachable = setOf(10.0 to 10.2))
+        val times = RoutePlanner(map).estimates(start, listOf(StopTarget("ra", "A"), StopTarget("rb", "B"), StopTarget("rc", "C")))
+        assertEquals(setOf(setOf("ra"), setOf("ra", "rb")), times.keys, "B alone cannot be reached and C has no branch")
+        assertEquals(200.0, times.getValue(setOf("ra", "rb")).durationSeconds, 0.001); assertEquals(1, map.matrixCalls)
+    }
+
     @Test fun missingBranchIsReportedAndAFixedPointIsUsedAsIs() = runBlocking {
         val manual = StopCandidate("rc", null, "C", null, Coordinate(10.4, 106.0), "MANUAL")
         val map = FakeMap(mapOf("A" to listOf(place("a", 10.1, 1.0))))

@@ -36,6 +36,8 @@ class MoneyRules(private val scales: Map<String, Int> = mapOf("VND" to 0)) {
         if (price == null) { if (currency !in scales) invalid("currency", "UNSUPPORTED_CURRENCY"); return null }
         return amount(price, currency).multiply(q).setScale(scales.getValue(currency), RoundingMode.HALF_UP).toPlainString()
     }
+    fun total(currency: String, subtotals: List<String?>): String =
+        subtotals.filterNotNull().fold(BigDecimal.ZERO.setScale(scales[currency] ?: invalid("currency", "UNSUPPORTED_CURRENCY"))) { sum, line -> sum + line.toBigDecimal() }.toPlainString()
     fun summary(budget: String, currency: String, lines: List<Pair<String, String?>>): BudgetSummary {
         val limit = amount(budget, currency, "budget", positive = true)
         var total = BigDecimal.ZERO.setScale(scales.getValue(currency))

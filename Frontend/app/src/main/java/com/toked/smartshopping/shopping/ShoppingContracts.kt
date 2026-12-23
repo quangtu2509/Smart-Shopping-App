@@ -67,6 +67,17 @@ data class RouteProposal(val id: String, val route: ShoppingRoute?, val metersDe
 /** API-TEMPLATE-06 match. EQUIVALENT candidates need the User's explicit choice; MISSING stays a need without a price. */
 data class ReuseMatch(val templateItemId: String, val type: String, val candidates: List<Offer>)
 data class ReuseRun(val id: String, val planId: String, val status: String, val items: List<TemplateItem>, val matches: List<ReuseMatch>, val error: String?)
+/** API-COMPARE-02: `total` is null while an item has no usable price at this place. */
+data class Basket(val selection: Selection, val subtotal: BigDecimal, val total: BigDecimal?, val matched: Int, val required: Int, val missingItemIds: List<String>)
+data class BasketComparison(val baskets: List<Basket>, val warnings: List<String>) {
+    /** Only complete baskets compete, and one alone has nothing to be cheaper than. */
+    val cheapest: BigDecimal? get() = baskets.mapNotNull { it.total }.takeIf { it.size > 1 }?.minOrNull()
+}
+data class OptimizationAction(val id: String, val kind: String, val itemId: String, val quantity: Quantity?, val reason: String, val essential: Boolean)
+/** `offers` is each remaining item's price in this option; `savings` is negative when it costs more than the current List. */
+data class OptimizationOption(val id: String, val rank: Int, val actions: List<OptimizationAction>, val offers: Map<String, Offer?>, val summary: BudgetSummary,
+    val savings: BigDecimal?, val storeCount: Int, val meters: Double?, val seconds: Double?, val assumptions: List<String>)
+data class OptimizationRun(val id: String, val options: List<OptimizationOption>, val warnings: List<String>)
 class InvalidShoppingResponse : Exception("Invalid shopping response")
 
 /** Decodes server totals; Android never replaces them with a separate budget calculation. */
@@ -155,6 +166,26 @@ object ShoppingContracts {
         ComparisonGroup(text(g.getJSONObject("product"),"name"),array(g,"offers") { offer(it) }.also { require(it.isNotEmpty()) },
             text(g,"match_type").also { require(it in setOf("EXACT","EQUIVALENT","UNMATCHED")) }!="EXACT",optional(g,"unit_price_unit"),optional(g,"cheapest_offer_id"))
     },optional(json,"next_cursor"))
+    internal fun baskets(json: JSONObject) = BasketComparison(array(json,"baskets") { b ->
+        val coverage = b.getJSONObject("coverage")
+        Basket(b.getJSONObject("selection").let { Selection(optional(it,"retailer_id"),optional(it,"store_id")) },decimal(text(b,"known_subtotal"),false),
+            optional(b,"total")?.let { decimal(it,false) },integer(coverage,"matched"),integer(coverage,"required"),strings(b.getJSONArray("missing_item_ids")))
+            .also { require((it.total!=null)==it.missingItemIds.isEmpty() && it.required-it.matched==it.missingItemIds.size) }
+    },array(json,"warnings") { text(it,"message") })
+    internal fun optimizationRun(json: JSONObject): OptimizationRun {
+        require(text(json,"status")=="SUCCEEDED")
+        val result = json.getJSONObject("result")
+        return OptimizationRun(text(json,"id"),array(result,"options") { o ->
+            val actions = array(o,"actions") { a -> OptimizationAction(text(a,"id"),text(a,"kind").also { require(it in setOf("REMOVE_ITEM","REDUCE_QUANTITY","REPLACE_OFFER","REALLOCATE_STORE")) },
+                text(a,"item_id"),optional(a,"quantity")?.let(Quantity::parse),text(a,"reason"),flag(a,"requires_essential_confirmation")) }
+            require(actions.isNotEmpty() && actions.map { it.id }.distinct().size==actions.size)
+            val summary = o.getJSONObject("budget_summary")
+            fun number(field: String) = if (o.isNull(field)) null else o.getDouble(field)
+            OptimizationOption(text(o,"id"),integer(o,"rank"),actions,
+                array(o,"allocations") { text(it,"item_id") to if (it.isNull("price_snapshot")) null else offer(it.getJSONObject("price_snapshot")) }.toMap(),
+                summary(summary,text(summary,"currency")),optional(o,"savings")?.let { decimal(it,true) },integer(o,"store_count"),number("distance_meters"),number("duration_seconds"),strings(o.getJSONArray("assumptions")))
+        },array(result,"warnings") { text(it,"message") })
+    }
     internal fun itemProposal(json: JSONObject) = ItemProposal(text(json,"id"),integer(json,"input_version"),flag(json,"route_recalculation_required"),warnings(json))
     internal fun routeProposal(json: JSONObject): RouteProposal {
         val ready = text(json,"status").also { require(it in setOf("READY","FAILED")) }=="READY"

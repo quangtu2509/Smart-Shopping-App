@@ -34,6 +34,7 @@ fun RegisterScreen(viewModel: RegisterViewModel, modifier: Modifier = Modifier) 
     val route by viewModel.plans.route.state.collectAsStateWithLifecycle()
     val map by viewModel.plans.map.state.collectAsStateWithLifecycle()
     val store by viewModel.plans.store.state.collectAsStateWithLifecycle()
+    val optimize by viewModel.plans.optimize.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -51,7 +52,7 @@ fun RegisterScreen(viewModel: RegisterViewModel, modifier: Modifier = Modifier) 
     }
     LaunchedEffect(viewModel) { viewModel.start() }
     LaunchedEffect(state.page, state.account?.userId, viewModel) {
-        if (state.page == AuthPage.HOME_ENTRY) state.account?.userId?.let(viewModel.plans::home)
+        if (state.page == AuthPage.HOME_ENTRY) state.account?.let { viewModel.plans.home(it.userId, it.mode) }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.onResume() }
     BackHandler(enabled = state.page in setOf(AuthPage.REGISTER,AuthPage.FORGOT,AuthPage.VERIFY_EMAIL,AuthPage.VERIFY_RESET,AuthPage.RESET_PASSWORD,AuthPage.LINK_GOOGLE)) { viewModel.showLogin() }
@@ -71,7 +72,8 @@ fun RegisterScreen(viewModel: RegisterViewModel, modifier: Modifier = Modifier) 
         list = list, onListAction = viewModel.plans.list::onAction,
         session = session, onSessionAction = viewModel.plans.session::onAction, picker = picker, onPickerAction = viewModel.plans.session.picker::onAction,
         route = route, onRouteAction = viewModel.plans.route::onAction,
-        map = map, onMapAction = viewModel.plans.map::onAction, store = store, onStoreAction = viewModel.plans.store::onAction)
+        map = map, onMapAction = viewModel.plans.map::onAction, store = store, onStoreAction = viewModel.plans.store::onAction,
+        optimize = optimize, onOptimizeAction = viewModel.plans.optimize::onAction)
 }
 
 @Composable
@@ -116,6 +118,8 @@ fun AuthContent(
     onMapAction: (MapAction)->Unit = {},
     store: StoreUiState = StoreUiState(),
     onStoreAction: (StoreAction)->Unit = {},
+    optimize: OptimizeUiState = OptimizeUiState(),
+    onOptimizeAction: (OptimizeAction)->Unit = {},
 ) {
     if (state.page == AuthPage.ONBOARDING) {
         ShoppingProfileContent(state.profile, onProfileEdit, onProfileSelect, onProfileSave, onSkip,
@@ -136,6 +140,7 @@ fun AuthContent(
             RouteContent(route, onRouteAction, modifier)
             return
         }
+        if (optimize.open) { OptimizeContent(optimize, plans, onOptimizeAction, modifier); return }
         if (plans.step != PlanStep.CLOSED) {
             PlanContent(plans, onPlanAction, modifier, catalog, onCatalogAction, list, onListAction, openStore)
             return

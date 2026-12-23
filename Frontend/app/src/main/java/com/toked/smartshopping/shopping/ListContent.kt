@@ -134,6 +134,12 @@ private fun LazyListScope.selectedList(view: ShoppingPlanView, references: PlanU
         item(key = "group-$retailer") { GroupHeader(retailerLabel(retailer, references), groupItems, view.plan.budget.currency) }
         items(groupItems, key = { it.id }) { item -> EditableItem(item, retailerLabel(retailer, references), state.busy, onAction) }
     }
+    if (view.items.isNotEmpty()) item {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (view.plan.selections.size > 1) OutlinedButton({ onPlanAction(PlanAction.CompareBaskets) }, Modifier.weight(1f), enabled = !state.busy, shape = RoundedCornerShape(14.dp)) { Text("So sánh giỏ") }
+            OutlinedButton({ onPlanAction(PlanAction.Optimize) }, Modifier.weight(1f), enabled = !state.busy, shape = RoundedCornerShape(14.dp)) { Text("Tối ưu") }
+        }
+    }
     item {
         OutlinedButton({ onPlanAction(PlanAction.AddProducts) }, Modifier.fillMaxWidth(), enabled = !state.busy, shape = RoundedCornerShape(14.dp)) {
             Text("+ Thêm sản phẩm vào kế hoạch")
@@ -197,7 +203,6 @@ private fun LazyListScope.finalized(view: ShoppingPlanView, references: PlanUiSt
     item {
         ListNotice("Giá đã được lưu tại thời điểm chốt nên danh sách không tự thay đổi theo dữ liệu mới. Giá thực tế tại chi nhánh có thể chênh lệch nhẹ.")
     }
-    item { ListNotice("Bản đồ và lộ trình chưa được kết nối. Bạn vẫn có thể bắt đầu mua sắm với checklist theo từng nơi mua.") }
 }
 
 @Composable private fun CustomItemDialog(custom: CustomItem, view: ShoppingPlanView, state: ListUiState, onAction: (ListAction) -> Unit) {
@@ -383,7 +388,7 @@ private fun LazyListScope.finalized(view: ShoppingPlanView, references: PlanUiSt
 /** Items grouped by their offer's place (chain or own store); custom items (no offer) come last. */
 internal fun groups(items: List<ShoppingItem>): List<Pair<String?, List<ShoppingItem>>> =
     items.groupBy { it.selectedPriceSnapshot?.let { o -> o.retailerId ?: o.storeId } }.toList().sortedBy { it.first == null }
-internal fun storeCount(view: ShoppingPlanView) = view.items.mapNotNull { it.selectedPriceSnapshot?.let { o -> o.storeId ?: o.retailerId } }.distinct().size
+internal fun storeCount(view: ShoppingPlanView) = groups(view.items).count { it.first != null }
 internal fun itemName(item: ShoppingItem) = item.selectedPriceSnapshot?.product?.name ?: item.customName ?: "Sản phẩm"
 internal fun priorityLabel(value: String) = when (value) { "ESSENTIAL" -> "Thiết yếu"; "OPTIONAL" -> "Tùy chọn"; else -> "Nên mua" }
 private fun retailerLabel(id: String?, references: PlanUiState) = if (id == null) "Món tự thêm · chưa ghép sản phẩm" else references.placeNamed(id) ?: "Nơi mua đã chọn"

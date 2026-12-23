@@ -43,6 +43,8 @@ class ListUiTest {
         compose.onNodeWithText("Chốt kế hoạch").performClick(); assertEquals(ListAction.Review, actions.last())
         compose.onNode(hasScrollAction()).performScrollToNode(hasText("+ Thêm sản phẩm vào kế hoạch"))
         compose.onNodeWithText("+ Thêm sản phẩm vào kế hoạch").performClick(); assertEquals(PlanAction.AddProducts, plan.last())
+        compose.onNodeWithText("Tối ưu").performClick(); assertEquals(PlanAction.Optimize, plan.last())
+        compose.onNodeWithText("So sánh giỏ").assertDoesNotExist() // one place has nothing to compare with
     }
     @Test fun essentialDialogConfirmsExplicitly() {
         val actions = mutableListOf<ListAction>()

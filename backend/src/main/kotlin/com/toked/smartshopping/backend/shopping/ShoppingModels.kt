@@ -122,6 +122,23 @@ import kotlinx.serialization.Serializable
     val id: String, val kind: String = "TEMPLATE_REUSE", val resource_id: String, val status: String, val input_version: Int,
     val result: TemplateReuseResult?, val error: RunError?, val created_at: String, val expires_at: String, val items: List<TemplateItem>,
 )
+/** API-COMPARE-02. `total` is null while an item has no usable price there; such a basket is never the cheapest. */
+@Serializable data class BasketCoverage(val matched: Int, val required: Int)
+@Serializable data class Basket(val selection: Selection, val known_subtotal: String, val total: String?, val is_complete: Boolean, val coverage: BasketCoverage,
+    val missing_item_ids: List<String>, val allocations: List<Allocation>)
+@Serializable data class BasketComparison(val input_version: Int, val baskets: List<Basket>, val warnings: List<ShoppingWarning>)
+/** Declared in the order UC-16 shows them. REPLACE_OFFER stays at the same place, REALLOCATE_STORE buys the same goods elsewhere. */
+@Serializable enum class ActionKind { REMOVE_ITEM, REDUCE_QUANTITY, REPLACE_OFFER, REALLOCATE_STORE }
+@Serializable data class OptimizationAction(val id: String, val kind: ActionKind, val item_id: String, val quantity: String?, val offer_ref: OfferRef?,
+    val reason: String, val requires_essential_confirmation: Boolean)
+/** `savings` is negative when the option costs more than the current list (fewer stops). Travel never enters the money totals. */
+@Serializable data class OptimizationOption(val id: String, val mode: String, val rank: Int, val actions: List<OptimizationAction>, val allocations: List<Allocation>,
+    val budget_summary: BudgetSummary, val savings: String?, val store_count: Int, val distance_meters: Double?, val duration_seconds: Double?,
+    val assumptions: List<String>, val warnings: List<ShoppingWarning> = emptyList())
+@Serializable data class OptimizationResult(val input_version: Int, val options: List<OptimizationOption>, val warnings: List<ShoppingWarning>)
+/** Run of kind OPTIMIZATION or SUGGESTION. It is computed before the 202 answer, so it never waits in QUEUED. */
+@Serializable data class PlanRun(val id: String, val kind: String, val resource_id: String, val status: String, val input_version: Int,
+    val result: kotlinx.serialization.json.JsonObject?, val error: RunError? = null, val created_at: String, val expires_at: String)
 /** ROUTE-01. `source` is GEOAPIFY:<place_id>, PLAN_STORE, PRIVATE_STORE or MANUAL (a point the User placed for a retailer with no branch found). */
 @Serializable data class RouteStop(
     val id: String, val sequence: Int, val retailer_id: String?, val store_id: String?, val name: String, val address: String?,

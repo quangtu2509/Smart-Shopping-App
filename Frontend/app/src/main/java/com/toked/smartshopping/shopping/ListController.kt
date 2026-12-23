@@ -49,9 +49,9 @@ class ListController(private val gateway: PlanGateway, private val scope: Corout
     val state = mutable.asStateFlow()
     private var job: Job? = null
 
-    fun open(view: ShoppingPlanView) {
+    fun open(view: ShoppingPlanView, message: String? = null) {
         job?.cancel()
-        mutable.value = ListUiState(if (view.plan.status in editablePlans) ListScreen.LIST else ListScreen.FINALIZED, view)
+        mutable.value = ListUiState(if (view.plan.status in editablePlans) ListScreen.LIST else ListScreen.FINALIZED, view, message = message)
     }
     fun close() { job?.cancel(); mutable.update { it.copy(busy = false) } }
     fun clear() { job?.cancel(); mutable.value = ListUiState() }

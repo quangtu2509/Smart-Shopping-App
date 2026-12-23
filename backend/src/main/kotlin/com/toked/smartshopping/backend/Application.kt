@@ -322,6 +322,27 @@ fun Application.authModule(service: AuthService, flows: AuthFlows? = null, catal
                 val result = withContext(Dispatchers.IO) { plans.routeRun(bearer(call), call.parameters["plan_id"]!!, call.parameters["run_id"]!!) }
                 call.respond(Envelope(result, meta(call)))
             }
+            get("/plans/{plan_id}/basket-comparisons") {
+                val result = withContext(Dispatchers.IO) { plans.baskets(bearer(call), call.parameters["plan_id"]!!) }
+                call.respond(Envelope(result, meta(call)))
+            }
+            post("/plans/{plan_id}/optimization-runs") {
+                val access = bearer(call)
+                val b = body(call, setOf("expected_version", "mode"), setOf("start_location"), stringsOnly = false)
+                val result = plans.createOptimization(access, call.parameters["plan_id"]!!, call.request.headers["Idempotency-Key"], b, planner)
+                result.location?.let { call.response.header(HttpHeaders.Location, it) }
+                call.respond(HttpStatusCode.Accepted, Envelope(result.data, meta(call)))
+            }
+            get("/plans/{plan_id}/optimization-runs/{run_id}") {
+                val result = withContext(Dispatchers.IO) { plans.optimizationRun(bearer(call), call.parameters["plan_id"]!!, call.parameters["run_id"]!!) }
+                call.respond(Envelope(result, meta(call)))
+            }
+            post("/plans/{plan_id}/optimization-runs/{run_id}/accept") {
+                val access = bearer(call)
+                val b = body(call, setOf("expected_version", "option_id", "action_ids", "confirmed_essential_action_ids"), stringsOnly = false)
+                val result = withContext(Dispatchers.IO) { plans.acceptOptimization(access, call.parameters["plan_id"]!!, call.parameters["run_id"]!!, call.request.headers["Idempotency-Key"], b) }
+                call.respond(Envelope(result.data, meta(call)))
+            }
             post("/plans/{plan_id}/shopping-sessions") {
                 val access = bearer(call)
                 val b = body(call, setOf("expected_version", "plan_revision"), setOf("route_id"), stringsOnly = false)

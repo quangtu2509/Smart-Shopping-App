@@ -81,6 +81,9 @@ interface AuthGateway {
     suspend fun reuseTemplate(accessToken: String, templateId: String, mutation: PlanMutation): ReuseRun = throw AuthFailure.Unconfigured()
     suspend fun reuseRun(accessToken: String, planId: String, runId: String): ReuseRun = throw AuthFailure.Unconfigured()
     suspend fun acceptMatches(accessToken: String, planId: String, mutation: PlanMutation): ShoppingPlanView = throw AuthFailure.Unconfigured()
+    suspend fun baskets(accessToken: String, planId: String): BasketComparison = throw AuthFailure.Unconfigured()
+    suspend fun optimize(accessToken: String, planId: String, mutation: PlanMutation): OptimizationRun = throw AuthFailure.Unconfigured()
+    suspend fun acceptOptimization(accessToken: String, planId: String, runId: String, mutation: PlanMutation): ShoppingPlanView = throw AuthFailure.Unconfigured()
     suspend fun createRoute(accessToken: String, planId: String, mutation: PlanMutation): RouteRun = throw AuthFailure.Unconfigured()
     suspend fun routeCandidates(accessToken: String, planId: String, start: GeoPoint, radius: Int): RouteCandidates = throw AuthFailure.Unconfigured()
     suspend fun geocode(accessToken: String, query: String, bias: GeoPoint?): List<AddressOption> = throw AuthFailure.Unconfigured()
@@ -303,6 +306,12 @@ class AuthApi(baseUrl: String, allowLocalHttp: Boolean = false) : AuthGateway {
         PlanDecoders.reuseRun(request("plans", accessToken = accessToken, segments = listOf(planId, "template-reuse-runs", runId)))
     override suspend fun acceptMatches(accessToken: String, planId: String, mutation: PlanMutation): ShoppingPlanView = PlanDecoders.view(
         request("plans", "POST", mutation.body, accessToken, segments = listOf(planId, "template-matches", "accept"), idempotencyKey = mutation.key))
+    override suspend fun baskets(accessToken: String, planId: String): BasketComparison =
+        PlanDecoders.baskets(request("plans", accessToken = accessToken, segments = listOf(planId, "basket-comparisons")))
+    override suspend fun optimize(accessToken: String, planId: String, mutation: PlanMutation): OptimizationRun = PlanDecoders.optimizationRun(
+        request("plans", "POST", mutation.body, accessToken, expected = 202, segments = listOf(planId, "optimization-runs"), idempotencyKey = mutation.key))
+    override suspend fun acceptOptimization(accessToken: String, planId: String, runId: String, mutation: PlanMutation): ShoppingPlanView = PlanDecoders.view(
+        request("plans", "POST", mutation.body, accessToken, segments = listOf(planId, "optimization-runs", runId, "accept"), idempotencyKey = mutation.key))
     override suspend fun createRoute(accessToken: String, planId: String, mutation: PlanMutation): RouteRun = PlanDecoders.routeRun(
         request("plans", "POST", mutation.body, accessToken, expected = 202, segments = listOf(planId, "route-runs"), idempotencyKey = mutation.key))
     override suspend fun routeCandidates(accessToken: String, planId: String, start: GeoPoint, radius: Int): RouteCandidates = PlanDecoders.routeCandidates(

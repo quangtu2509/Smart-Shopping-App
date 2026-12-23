@@ -237,6 +237,60 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
         return TemplateReuseRun(runId.toString(), resource_id = planId.toString(), status = status, input_version = input, result = result, error = error,
             created_at = created.toString(), expires_at = created.plusSeconds(86400).toString(), items = items)
     }
+    /** The list with current prices, and for each item the same goods (same name words and sizes) at the Plan's places. */
+    internal data class PricedList(val state: ReviewState, val items: List<PricedItem>)
+    private fun pricedList(id: UUID): PricedList {
+        val p = row(id)
+        val now = clock.instant(); val state = reviewState(id, now); val plan = state.review.view.plan
+        val steps = records(id, p.currency).associate { it.item.id to it.step.toBigDecimal() }
+        return PricedList(state, state.review.view.items.map { item ->
+            val own = item.selected_price_snapshot?.expireAt(now); val product = own?.product; val step = steps.getValue(item.id)
+            // shortcut: a product of the User's own Store is only matched with itself, not with the same name in a chain; match names when asked for.
+            val offers = if (product == null || own.ref.kind == OfferKind.PRIVATE) emptyList() else
+                templateOffers("p.match_key=shopping_match_key(?)", product.name, plan.selections.mapNotNull { it.retailer_id }.distinct(), plan).filter { offer ->
+                    val other = offer.product!!
+                    offer.ref != own.ref && offer.comparable && offer.freshness != Freshness.UNKNOWN && !offer.source.isNullOrBlank() && plan.selections.any { it.covers(offer) } &&
+                        other.unit == item.unit && other.quantity_step.toBigDecimal().compareTo(step) == 0 && packSizes(other) == packSizes(product)
+                }
+            PricedItem(item.copy(selected_price_snapshot = own), step, offers)
+        })
+    }
+    private fun listWarnings(priced: PricedList, untouched: List<String>) = priced.state.review.view.warnings.filter { it.code !in setOf("OVER_BUDGET", "UNKNOWN_PRICE") } +
+        listOfNotNull(ShoppingWarning("PRICE_NOT_COMPARABLE", "Một số món chưa có giá, hết hàng hoặc giá đã quá 7 ngày nên không được so sánh.", untouched).takeIf { untouched.isNotEmpty() })
+    /** API-COMPARE-02. */
+    fun basketComparison(id: UUID): BasketComparison {
+        val priced = pricedList(id); val plan = priced.state.review.view.plan
+        return BasketComparison(plan.version, baskets(priced.items, plan.selections, plan.currency, money),
+            listWarnings(priced, priced.items.filter { it.item.selected_price_snapshot?.comparable != true && it.offers.isEmpty() }.map { it.item.id }))
+    }
+    /** The Plan's places for a travel estimate, keyed like the optimizer's places. */
+    internal fun selectionTargets(id: UUID, expected: Int): List<com.toked.smartshopping.backend.map.StopTarget> {
+        // Refuse a list that cannot be optimized before any map call is spent on it.
+        if (reviewState(id, clock.instant()).review.plan_version != expected) throw ApiFailure(409, "VERSION_CONFLICT", details = buildJsonObject { put("current_version", row(id).version) })
+        return selections(id).map { place ->
+            val store = place.store_id?.let(::store)
+            com.toked.smartshopping.backend.map.StopTarget(place.key, place.retailer_id?.let(::retailerName) ?: store!!.name, store?.location?.let {
+                com.toked.smartshopping.backend.map.StopCandidate(place.key, store.id, store.name, store.address, it, "PLAN_STORE") })
+        }
+    }
+    internal fun optimization(id: UUID, mode: String, travel: Map<Set<String>, com.toked.smartshopping.backend.map.Leg>): Pair<String, OptimizationResult> {
+        val priced = pricedList(id); val review = priced.state.review; val plan = review.view.plan
+        val optimizer = Optimizer(priced.items, plan.selections, plan.max_stores, plan.budget, plan.currency, money, travel)
+        val options = optimizer.options(mode)
+        return review.review_id to OptimizationResult(plan.version, options, listWarnings(priced, optimizer.untouched) +
+            listOfNotNull(ShoppingWarning("NO_VALID_OPTIONS", "Chưa có cách nào tốt hơn danh sách hiện tại với giá đang có.").takeIf { options.isEmpty() }))
+    }
+    /** API-OPT-02 and API-SUGGEST-02. A changed Plan makes the run INVALIDATED and hides its result. */
+    fun planRun(planId: UUID, runId: UUID, kind: String): PlanRun = query(c, """SELECT r.payload,r.created_at,a.status,a.input_version FROM shopping_runs r
+        JOIN shopping_artifacts a ON a.id=r.id JOIN shopping_plans p ON p.id=r.plan_id WHERE r.id=? AND r.plan_id=? AND r.owner_id=? AND a.kind=? AND p.deleted_at IS NULL""", runId, planId, owner, kind).use { s ->
+        s.executeQuery().use { r ->
+            if (!r.next()) throw ApiFailure(404, "RESOURCE_NOT_FOUND")
+            val status = r.getString("status"); val created = r.instant("created_at")
+            PlanRun(runId.toString(), kind, planId.toString(), status, r.getInt("input_version"),
+                r.getString("payload").takeIf { status == "SUCCEEDED" }?.let { shoppingJson.parseToJsonElement(it).jsonObject },
+                created_at = created.toString(), expires_at = created.plusSeconds(86400).toString())
+        }
+    }
     /** Same visibility rules as the catalog page: active entries in the Plan's retailers/categories, legacy price scope hidden. */
     private fun templateOffers(match: String, value: String, retailers: List<String>, plan: Plan): List<Offer> =
         query(c, """SELECT o.payload,p.payload AS product FROM catalog_entries e JOIN shopping_offers o ON o.kind='CATALOG' AND o.id=e.offer_id
@@ -419,7 +473,8 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
             if (effective.price != null && (observed == null || observed < now.minusSeconds(86400))) stale += item.id
             if (effective === snapshot) item else item.copy(selected_price_snapshot = effective, subtotal = money.subtotal(effective.price, item.quantity, p.currency))
         }
-        val storeCount = items.mapNotNull { it.selected_price_snapshot?.let { o -> o.store_id ?: o.retailer_id } }.distinct().size
+        // A branch's own price and its chain's price are bought at the same place.
+        val storeCount = selections(id).let { places -> items.mapNotNull { it.selected_price_snapshot?.let(places::placeOf) } }.distinct().size
         val summary = money.summary(p.budget, p.currency, items.map { it.id to it.subtotal })
         val warnings = summary.warnings + listOfNotNull(
             ShoppingWarning("PRICE_CHANGED", "Giá của một số món đã thay đổi kể từ khi thêm vào danh sách.", changed).takeIf { changed.isNotEmpty() },

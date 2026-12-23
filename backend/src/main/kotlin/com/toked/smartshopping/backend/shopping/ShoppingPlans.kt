@@ -389,6 +389,35 @@ class ShoppingPlans(db: Database, auth: AuthService) {
             RouteCandidate(placeId, it.storeId, it.name, it.address, it.location, it.distanceMeters, if (placeId != null) "GEOAPIFY" else it.source)
         }) }, meters, mapAttribution)
     }
+    /** API-COMPARE-02. */
+    fun baskets(access: String, id: String): BasketComparison = data.read(access) { basketComparison(parseId(id)) }
+    /** API-OPT-01, same shape as createRoute. Without a start point or map data the options simply have no travel time. */
+    suspend fun createOptimization(access: String, id: String, key: String?, body: JsonObject, planner: com.toked.smartshopping.backend.map.RoutePlanner?): MutationResult {
+        allowed(body, setOf("expected_version", "mode"), setOf("start_location"))
+        if (key.isNullOrBlank()) throw ApiFailure(400, "IDEMPOTENCY_KEY_REQUIRED")
+        val mode = string(body["mode"], "mode")
+        if (mode !in setOf("CHEAPEST", "CONVENIENT", "BALANCED")) invalid("mode", "INVALID_ENUM")
+        val start = body["start_location"]?.takeUnless { it == JsonNull }?.let { coordinate(it, "start_location") }
+        val planId = parseId(id); val expected = version(body)
+        val targets = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { data.read(access) { selectionTargets(planId, expected) } }
+        val travel = if (start == null || planner == null) emptyMap() else
+            try { planner.estimates(start, targets) } catch (_: com.toked.smartshopping.backend.catalog.ProviderFailure) { emptyMap() }
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            data.mutate(access, MutationRequest("POST", "/plans/$id/optimization-runs", key, body)) {
+                val run = createOptimization(planId, expected, mode, travel)
+                MutationResult(202, shoppingJson.encodeToJsonElement(run), "/api/v1/plans/$id/optimization-runs/${run.id}")
+            }
+        }
+    }
+    /** API-OPT-02. */
+    fun optimizationRun(access: String, planId: String, runId: String): PlanRun = data.read(access) { planRun(parseId(planId), parseId(runId), "OPTIMIZATION") }
+    /** API-OPT-03. */
+    fun acceptOptimization(access: String, id: String, runId: String, key: String?, body: JsonObject): MutationResult = data.mutate(access,
+        MutationRequest("POST", "/plans/$id/optimization-runs/$runId/accept", key.orEmpty(), body)) {
+        allowed(body, setOf("expected_version", "option_id", "action_ids", "confirmed_essential_action_ids"))
+        MutationResult(200, shoppingJson.encodeToJsonElement(acceptOptimization(parseId(id), parseId(runId), version(body), string(body["option_id"], "option_id"),
+            ids(body["action_ids"], "action_ids"), ids(body["confirmed_essential_action_ids"], "confirmed_essential_action_ids"))))
+    }
     /** API-ROUTE-02. */
     fun routeRun(access: String, planId: String, runId: String): RouteRun = data.read(access) { routeRun(parseId(planId), parseId(runId)) }
     private fun coordinate(value: JsonElement?, field: String): Coordinate {
@@ -422,10 +451,10 @@ class ShoppingPlans(db: Database, auth: AuthService) {
                 obj["store_id"]?.takeUnless { it == JsonNull }?.let { string(it, "selections") })
         }
     }
-    private fun ids(value: JsonElement?): List<String> {
-        val array = value as? JsonArray ?: invalid("category_ids", "INVALID_ARRAY")
-        if (array.size > 1000) invalid("category_ids", "TOO_MANY")
-        return array.map { string(it, "category_ids") }
+    private fun ids(value: JsonElement?, field: String = "category_ids"): List<String> {
+        val array = value as? JsonArray ?: invalid(field, "INVALID_ARRAY")
+        if (array.size > 1000) invalid(field, "TOO_MANY")
+        return array.map { string(it, field) }
     }
 }
 
