@@ -306,7 +306,7 @@ fun Application.authModule(service: AuthService, flows: AuthFlows? = null, catal
                 call.respond(Envelope(result.data, meta(call)))
             }
             post("/plans/{plan_id}/route-runs") {
-                val access = bearer(call)
+                val access = limited(call, service, MAP)
                 val b = body(call, setOf("expected_version", "plan_revision", "start_location"), setOf("travel_mode", "manual_stops", "skipped_retailer_ids"), stringsOnly = false)
                 val result = plans.createRoute(access, call.parameters["plan_id"]!!, call.request.headers["Idempotency-Key"], b, planner)
                 result.location?.let { call.response.header(HttpHeaders.Location, it) }
@@ -315,7 +315,7 @@ fun Application.authModule(service: AuthService, flows: AuthFlows? = null, catal
             get("/plans/{plan_id}/route-candidates") {
                 val p = call.request.queryParameters
                 if ((p.names() - setOf("latitude", "longitude", "radius_m")).isNotEmpty()) throw ApiFailure(400, "UNKNOWN_FIELD")
-                val result = plans.routeCandidates(bearer(call), call.parameters["plan_id"]!!, p["latitude"], p["longitude"], p["radius_m"], planner)
+                val result = plans.routeCandidates(limited(call, service, MAP), call.parameters["plan_id"]!!, p["latitude"], p["longitude"], p["radius_m"], planner)
                 call.respond(Envelope(result, meta(call)))
             }
             get("/plans/{plan_id}/route-runs/{run_id}") {
@@ -323,7 +323,7 @@ fun Application.authModule(service: AuthService, flows: AuthFlows? = null, catal
                 call.respond(Envelope(result, meta(call)))
             }
             post("/plans/{plan_id}/suggestion-runs") {
-                val access = bearer(call); val b = body(call, setOf("expected_version"), stringsOnly = false)
+                val access = limited(call, service, COMPUTE); val b = body(call, setOf("expected_version"), stringsOnly = false)
                 val result = withContext(Dispatchers.IO) { plans.createSuggestions(access, call.parameters["plan_id"]!!, call.request.headers["Idempotency-Key"], b) }
                 result.location?.let { call.response.header(HttpHeaders.Location, it) }
                 call.respond(HttpStatusCode.Accepted, Envelope(result.data, meta(call)))
@@ -338,11 +338,12 @@ fun Application.authModule(service: AuthService, flows: AuthFlows? = null, catal
                 call.respond(Envelope(result.data, meta(call)))
             }
             get("/plans/{plan_id}/basket-comparisons") {
-                val result = withContext(Dispatchers.IO) { plans.baskets(bearer(call), call.parameters["plan_id"]!!) }
+                val access = limited(call, service, COMPUTE)
+                val result = withContext(Dispatchers.IO) { plans.baskets(access, call.parameters["plan_id"]!!) }
                 call.respond(Envelope(result, meta(call)))
             }
             post("/plans/{plan_id}/optimization-runs") {
-                val access = bearer(call)
+                val access = limited(call, service, COMPUTE)
                 val b = body(call, setOf("expected_version", "mode"), setOf("start_location"), stringsOnly = false)
                 val result = plans.createOptimization(access, call.parameters["plan_id"]!!, call.request.headers["Idempotency-Key"], b, planner)
                 result.location?.let { call.response.header(HttpHeaders.Location, it) }
@@ -479,7 +480,7 @@ fun Application.authModule(service: AuthService, flows: AuthFlows? = null, catal
                 call.respond(Envelope(result.data, meta(call)))
             }
             get("/plans/{plan_id}/catalog") {
-                val access = bearer(call)
+                val access = limited(call, service, SEARCH)
                 val id = call.parameters["plan_id"]!!
                 val p = call.request.queryParameters
                 if ((p.names() - setOf("retailer_id","store_id","category_id","q","brand_id","sort","limit","cursor")).isNotEmpty()) throw ApiFailure(400,"UNKNOWN_FIELD")
@@ -490,7 +491,7 @@ fun Application.authModule(service: AuthService, flows: AuthFlows? = null, catal
             get("/plans/{plan_id}/product-comparisons") {
                 val p = call.request.queryParameters
                 if ((p.names() - setOf("q","category_id","limit","cursor")).isNotEmpty()) throw ApiFailure(400,"UNKNOWN_FIELD")
-                call.respond(Envelope(products.comparisons(bearer(call),call.parameters["plan_id"]!!,p["q"],p["category_id"],queryLimit(call),p["cursor"]),meta(call)))
+                call.respond(Envelope(products.comparisons(limited(call, service, SEARCH),call.parameters["plan_id"]!!,p["q"],p["category_id"],queryLimit(call),p["cursor"]),meta(call)))
             }
             post("/plans/{plan_id}/catalog-refresh") {
                 val b = body(call,setOf("expected_version"),stringsOnly=false)
@@ -505,18 +506,18 @@ fun Application.authModule(service: AuthService, flows: AuthFlows? = null, catal
             }
             get("/map/stores") {
                 val p = call.request.queryParameters
-                call.respond(Envelope(plans.stores(bearer(call), p["bbox"], p["q"], p["retailer_ids"], queryLimit(call), p["cursor"], map), meta(call)))
+                call.respond(Envelope(plans.stores(limited(call, service, if (p["bbox"] == null) SEARCH else MAP), p["bbox"], p["q"], p["retailer_ids"], queryLimit(call), p["cursor"], map), meta(call)))
             }
             post("/map/nearest-stores") {
-                val access = bearer(call)
+                val access = limited(call, service, MAP)
                 call.respond(Envelope(plans.nearestStores(access, body(call, setOf("start_location", "retailer_ids"), setOf("travel_mode"), stringsOnly = false), planner), meta(call)))
             }
             post("/map/geocode") {
-                val access = bearer(call)
+                val access = limited(call, service, MAP)
                 call.respond(Envelope(plans.geocode(access, body(call, setOf("query"), setOf("bias"), stringsOnly = false), map), meta(call)))
             }
             post("/map/reverse-geocode") {
-                val access = bearer(call)
+                val access = limited(call, service, MAP)
                 call.respond(Envelope(plans.reverseGeocode(access, body(call, setOf("location"), stringsOnly = false), map), meta(call)))
             }
             get("/stores/{store_id}") {
@@ -526,7 +527,7 @@ fun Application.authModule(service: AuthService, flows: AuthFlows? = null, catal
             get("/stores/{store_id}/catalog") {
                 val p = call.request.queryParameters
                 if ((p.names() - setOf("category_id", "q", "limit", "cursor")).isNotEmpty()) throw ApiFailure(400, "UNKNOWN_FIELD")
-                call.respond(Envelope(products.storeCatalog(bearer(call), call.parameters["store_id"]!!, p["category_id"], p["q"], queryLimit(call), p["cursor"]), meta(call)))
+                call.respond(Envelope(products.storeCatalog(limited(call, service, SEARCH), call.parameters["store_id"]!!, p["category_id"], p["q"], queryLimit(call), p["cursor"]), meta(call)))
             }
             post("/private-stores") {
                 val access = bearer(call)
@@ -540,6 +541,12 @@ fun Application.authModule(service: AuthService, flows: AuthFlows? = null, catal
                 val b = body(call, setOf("expected_version"), setOf("name", "location", "address"), stringsOnly = false)
                 val result = withContext(Dispatchers.IO) { plans.changeStore(access, call.parameters["store_id"]!!, call.request.headers["Idempotency-Key"], b) }
                 call.respond(Envelope(result.data, meta(call)))
+            }
+            delete("/private-stores/{store_id}") {
+                val access = bearer(call); val p = call.request.queryParameters
+                if ((p.names() - "expected_version").isNotEmpty()) throw ApiFailure(400, "UNKNOWN_FIELD")
+                withContext(Dispatchers.IO) { plans.deleteStore(access, call.parameters["store_id"]!!, call.request.headers["Idempotency-Key"], p["expected_version"]) }
+                call.respond(HttpStatusCode.NoContent)
             }
             post("/private-stores/{store_id}/products") {
                 val access = bearer(call)
@@ -591,6 +598,15 @@ private fun meta(call: ApplicationCall) = Meta(call.attributes[requestIdKey])
 private fun queryLimit(call: ApplicationCall): Int = call.request.queryParameters["limit"]?.let {
     it.toIntOrNull() ?: throw ApiFailure(422, "VALIDATION_ERROR", listOf(FieldError("limit", "INVALID_INTEGER")))
 } ?: 20
+/** Group name to requests per minute for one User. The app polls a loading catalog 40 times a minute, so SEARCH leaves room for that. */
+private val SEARCH = "search" to 120
+private val MAP = "map" to 30
+private val COMPUTE = "compute" to 30
+private suspend fun limited(call: ApplicationCall, service: AuthService, group: Pair<String, Int>): String {
+    val access = bearer(call)
+    withContext(Dispatchers.IO) { service.userRateLimit(access, group.first, group.second) }
+    return access
+}
 private fun bearer(call: ApplicationCall): String {
     val header = call.request.headers[HttpHeaders.Authorization] ?: throw ApiFailure(401,"AUTH_REQUIRED")
     val pieces = header.split(' ')

@@ -67,7 +67,7 @@ fun StoreContent(state: StoreUiState, onAction: (StoreAction) -> Unit, reference
                 }
                 state.warnings.forEach { item { ListNotice(it) } }
                 // Dialogs show their own errors.
-                state.error?.takeIf { state.product == null && state.price == null && state.removing == null }?.let { item { ListNotice(it, error = true); TextButton({ onAction(StoreAction.Search) }) { Text("Tải lại") } } }
+                state.error?.takeIf { state.product == null && state.price == null && state.removing == null && !state.deleting }?.let { item { ListNotice(it, error = true); TextButton({ onAction(StoreAction.Search) }) { Text("Tải lại") } } }
                 state.message?.let { item { ListNotice(it) } }
                 if (state.planCategories != null) { catalog.error?.let { item { ListNotice(it, error = true) } }; catalog.message?.let { item { ListNotice(it) } } }
                 if (state.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
@@ -85,7 +85,7 @@ fun StoreContent(state: StoreUiState, onAction: (StoreAction) -> Unit, reference
     state.product?.let { ProductDialog(it, state, references, onAction) }
     state.price?.let { PriceDialog(it, state, onAction) }
     state.removing?.let { product ->
-        AlertDialog(onDismissRequest = { onAction(StoreAction.Back) }, title = { Text("Xóa ${product.name}?") }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        AlertDialog(onDismissRequest = { onAction(StoreAction.Back) }, title = { Text("Xóa ${product.name}?") }, text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Món và giá sẽ bị xóa khỏi cửa hàng này. Món đã thêm vào kế hoạch hoặc lịch sử vẫn giữ nguyên. Nếu chỉ tạm ngừng bán, bạn có thể sửa món và tắt \"Đang bán\".")
             state.error?.let { ListNotice(it, error = true) }
         } }, dismissButton = { TextButton({ onAction(StoreAction.Back) }, enabled = !state.busy) { Text("Giữ lại") } },
@@ -140,9 +140,17 @@ fun StoreContent(state: StoreUiState, onAction: (StoreAction) -> Unit, reference
                 onMarker = {}, onTap = { if (!state.busy) edit(form.copy(location = it)) })
         }
         Text("© OpenStreetMap contributors · Powered by Geoapify", style = MaterialTheme.typography.labelSmall)
-        state.error?.let { ListNotice(it, error = true) }
+        if (state.store != null) TextButton({ onAction(StoreAction.AskDelete) }, enabled = !state.busy) { Text("Xóa cửa hàng", color = MaterialTheme.colorScheme.error) }
+        state.error?.takeIf { !state.deleting }?.let { ListNotice(it, error = true) }
     }
     Button({ onAction(StoreAction.SaveStore()) }, Modifier.fillMaxWidth().padding(16.dp).heightIn(min = 52.dp), enabled = form.valid && !state.busy) { Text(if (state.busy) "Đang lưu…" else "Lưu cửa hàng") }
+    if (state.deleting) AlertDialog(onDismissRequest = { onAction(StoreAction.Back) }, title = { Text("Xóa ${state.store?.name.orEmpty()}?") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Cửa hàng cùng các món và giá bạn đã nhập ở đây sẽ bị xóa. Kế hoạch đã hoàn tất và lịch sử mua vẫn giữ nguyên.")
+            state.error?.let { ListNotice(it, error = true) }
+        }
+    }, dismissButton = { TextButton({ onAction(StoreAction.Back) }, enabled = !state.busy) { Text("Giữ lại") } },
+        confirmButton = { TextButton({ onAction(StoreAction.ConfirmDelete) }, enabled = !state.busy) { Text("Xóa hẳn", color = MaterialTheme.colorScheme.error) } })
     if (state.candidates.isNotEmpty()) AlertDialog(onDismissRequest = { onAction(StoreAction.CancelDuplicate) }, title = { Text("Đã có cửa hàng ngay gần đây") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Chạm để dùng cửa hàng có sẵn, hoặc vẫn tạo cửa hàng mới.")

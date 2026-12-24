@@ -78,6 +78,7 @@ class CatalogServiceTest {
         assertEquals("20000",products.catalog(token,planId,CatalogFilter(sort="PRICE_DESC")).items.first().price)
         val search=products.catalog(token,planId,CatalogFilter(query="Mặt hàng c"))
         assertEquals(1,search.items.size)
+        listOf("mat hang c","MẶT HÀNG C","c brand c").forEach { q -> assertEquals(search.items,products.catalog(token,planId,CatalogFilter(query=q)).items,q) }
         assertTrue(products.catalog(token,planId,CatalogFilter(query="%notfound")).items.isEmpty())
         assertEquals(CatalogStatus.EMPTY,products.catalog(token,planId,CatalogFilter(query="%notfound")).status)
         assertTrue(first.items.all { it.retailer_id==retailer && it.product!!.category_id==category })

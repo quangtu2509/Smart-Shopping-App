@@ -97,6 +97,7 @@ class AuthSessionRepository(private val api: AuthGateway, private val store: Ses
         mutex.withLock { authorized { api.setStoreOffer(it, storeId, productId, mutation) } }
     override suspend fun removeStoreProduct(storeId: String, productId: String, version: Int, offerOnly: Boolean): Int =
         mutex.withLock { authorized { api.removeStoreProduct(it, storeId, productId, version, offerOnly) } }
+    override suspend fun deleteStore(storeId: String, version: Int) = mutex.withLock { authorized { api.deleteStore(it, storeId, version) } }
     override suspend fun deleteTemplate(id: String, version: Int) = mutex.withLock { authorized { api.deleteTemplate(it, id, version) } }
 
     suspend fun revoke(id: String): Boolean = mutex.withLock {

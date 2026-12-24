@@ -32,7 +32,7 @@ data class StoreUiState(
     val warnings: List<String> = emptyList(), val loading: Boolean = false, val busy: Boolean = false, val error: String? = null, val message: String? = null,
     /** Categories of the Plan being filled; null when the Store was not opened from a Plan or Session. */
     val planCategories: List<String>? = null, val categories: List<PlanReference> = emptyList(),
-    val place: StoreForm? = null, val product: ProductForm? = null, val price: PriceForm? = null, val removing: StoreProduct? = null,
+    val place: StoreForm? = null, val product: ProductForm? = null, val price: PriceForm? = null, val removing: StoreProduct? = null, val deleting: Boolean = false,
     /** Stores within 50 m of a new one: use one of them or create anyway. */
     val candidates: List<PlanStore> = emptyList(),
 ) {
@@ -60,9 +60,12 @@ sealed interface StoreAction {
     data object RemovePrice : StoreAction
     data class AskRemove(val product: StoreProduct) : StoreAction
     data object ConfirmRemove : StoreAction
+    data object AskDelete : StoreAction
+    data object ConfirmDelete : StoreAction
 }
 
-class StoreController(private val gateway: PlanGateway, private val scope: CoroutineScope, private val onSaved: (PlanStore) -> Unit, private val onSessionEnded: () -> Unit) {
+class StoreController(private val gateway: PlanGateway, private val scope: CoroutineScope, private val onSaved: (PlanStore) -> Unit, private val onSessionEnded: () -> Unit,
+    private val onDeleted: (PlanStore) -> Unit = {}) {
     private val mutable = MutableStateFlow(StoreUiState())
     val state = mutable.asStateFlow()
     private var loadJob: Job? = null
@@ -83,6 +86,7 @@ class StoreController(private val gateway: PlanGateway, private val scope: Corou
             is StoreAction.New -> { clear(); mutable.value = StoreUiState(place = StoreForm(action.point)); findAddress() }
             is StoreAction.Open -> { clear(); mutable.value = StoreUiState(store = action.store, planCategories = action.planCategories); load() }
             StoreAction.Back -> when {
+                s.deleting -> mutable.update { it.copy(deleting = false, error = null) }
                 s.product != null || s.price != null || s.removing != null -> mutable.update { it.copy(product = null, price = null, removing = null, error = null) }
                 s.place != null && s.store != null -> { addressJob?.cancel(); mutable.update { it.copy(place = null, error = null) } }
                 else -> clear()
@@ -111,6 +115,8 @@ class StoreController(private val gateway: PlanGateway, private val scope: Corou
             StoreAction.SavePrice -> savePrice()
             StoreAction.RemovePrice -> s.price?.product?.let { product -> remove(product, offerOnly = true) }
             is StoreAction.AskRemove -> if (own() != null) mutable.update { it.copy(removing = action.product, error = null, message = null) }
+            StoreAction.AskDelete -> if (own() != null) mutable.update { it.copy(deleting = true, error = null, message = null) }
+            StoreAction.ConfirmDelete -> if (s.deleting) deleteStore()
             StoreAction.ConfirmRemove -> s.removing?.let { product -> remove(product, offerOnly = false) }
         }
     }
@@ -187,6 +193,12 @@ class StoreController(private val gateway: PlanGateway, private val scope: Corou
                 message = if (offerOnly) "Đã xóa giá ${product.name}." else "Đã xóa ${product.name}. Kế hoạch và lịch sử đã lưu không đổi.") }
         }
     }
+    private fun deleteStore() {
+        val store = own() ?: return
+        fun gone() { onDeleted(store); clear() }
+        // An answer lost on the way, or another device, may have deleted it already.
+        work({ failure -> (failure.code == "RESOURCE_NOT_FOUND").also { if (it) gone() } }) { gateway.deleteStore(store.id, store.version); currentCoroutineContext().ensureActive(); gone() }
+    }
     private fun work(handled: (AuthFailure.Http) -> Boolean = { false }, block: suspend () -> Unit) {
         mutable.update { it.copy(busy = true, error = null, message = null) }
         workJob = scope.launch { guarded({ e ->
@@ -211,7 +223,8 @@ class StoreController(private val gateway: PlanGateway, private val scope: Corou
     }
     private fun message(failure: Exception): String {
         val http = failure as? AuthFailure.Http ?: return "Chưa thực hiện được. Kiểm tra kết nối rồi thử lại."
-        return when (http.code) {
+        return tooFast(http) ?: when (http.code) {
+            "STORE_IN_USE" -> "Cửa hàng đang nằm trong kế hoạch chưa hoàn tất. Bỏ cửa hàng khỏi kế hoạch đó hoặc xóa kế hoạch trước."
             "VERSION_CONFLICT" -> "Cửa hàng vừa thay đổi ở nơi khác. Đã tải lại; kiểm tra thông tin rồi lưu lại."
             "DUPLICATE_ITEM" -> "Cửa hàng đã có món này với cùng đơn vị."
             "RESOURCE_NOT_FOUND" -> "Cửa hàng hoặc món này không còn nữa. Quay lại và mở lại cửa hàng."

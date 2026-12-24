@@ -87,7 +87,12 @@ interface PlanGateway : CatalogGateway {
     suspend fun saveStoreProduct(storeId: String, productId: String?, mutation: PlanMutation): StoreProductChange = throw AuthFailure.Unconfigured()
     suspend fun setStoreOffer(storeId: String, productId: String, mutation: PlanMutation): StoreProductChange = throw AuthFailure.Unconfigured()
     suspend fun removeStoreProduct(storeId: String, productId: String, version: Int, offerOnly: Boolean): Int = throw AuthFailure.Unconfigured()
+    /** API-STORE-10. */
+    suspend fun deleteStore(storeId: String, version: Int): Unit = throw AuthFailure.Unconfigured()
 }
+
+/** The per-minute limit of map, search, optimize and suggestion requests; null for any other failure. */
+internal fun tooFast(failure: Exception): String? = (failure as? AuthFailure.Http)?.takeIf { it.status == 429 }?.let { "Bạn thao tác quá nhanh. Chờ ${it.retryAfter ?: 60} giây rồi thử lại." }
 
 internal suspend fun PlanGateway.allReferences(kind: String): List<PlanReference> {
     val result = mutableListOf<PlanReference>(); val seen = mutableSetOf<String>()

@@ -112,6 +112,12 @@ class ShoppingPlans(db: Database, auth: AuthService) {
         MutationResult(200, shoppingJson.encodeToJsonElement(changePrivateStore(id, version(body), body["name"]?.let { string(it, "name") },
             body["location"]?.let { coordinate(it, "location") }, optional(body, "address"), "address" in body)))
     }
+    /** API-STORE-10. */
+    fun deleteStore(access: String, id: String, key: String?, expected: String?): MutationResult = data.mutate(access,
+        MutationRequest("DELETE", "/private-stores/$id", key.orEmpty(), JsonNull, buildJsonObject { put("expected_version", expected) })) {
+        deletePrivateStore(id, expected?.toIntOrNull()?.takeIf { it > 0 } ?: invalid("expected_version", "INVALID_INTEGER"))
+        MutationResult(204)
+    }
     /** API-STORE-05. */
     fun addStoreProduct(access: String, id: String, key: String?, body: JsonObject): MutationResult = data.mutate(access, MutationRequest("POST", "/private-stores/$id/products", key.orEmpty(), body)) {
         allowed(body, setOf("expected_version", "category_id", "unit"), setOf("product_id", "custom_name", "package_size"))

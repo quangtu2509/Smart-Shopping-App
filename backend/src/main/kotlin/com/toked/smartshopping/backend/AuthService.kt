@@ -27,7 +27,10 @@ class AuthService(
         fun result(): T { failure?.let { throw it }; return checkNotNull(value) }
     }
 
-    fun rateLimit(peer: String, route: String) {
+    /** Requests of one signed-in User per minute, counted per group so a busy map never blocks the catalog. */
+    fun userRateLimit(access: String, group: String, limit: Int) =
+        rateLimit(db.transaction { authenticatedOwner(it, access) }.toString(), "user-$group", limit, 60)
+    fun rateLimit(peer: String, route: String, limit: Int = policy.rateLimit, windowSeconds: Long = policy.rateWindowSeconds) {
         val now = clock.instant()
         val key = security.digest("$route:$peer")
         val remaining = db.transaction { connection ->
@@ -37,11 +40,11 @@ class AuthService(
                   attempts = CASE WHEN auth_rate_limits.window_start <= ? THEN 1 ELSE auth_rate_limits.attempts + 1 END,
                   window_start = CASE WHEN auth_rate_limits.window_start <= ? THEN EXCLUDED.window_start ELSE auth_rate_limits.window_start END
                 RETURNING attempts,window_start
-            """.trimIndent(), key, now, now.minusSeconds(policy.rateWindowSeconds), now.minusSeconds(policy.rateWindowSeconds)).use { statement ->
+            """.trimIndent(), key, now, now.minusSeconds(windowSeconds), now.minusSeconds(windowSeconds)).use { statement ->
                 statement.executeQuery().use { rows ->
                     check(rows.next())
-                    if (rows.getInt("attempts") > policy.rateLimit)
-                        maxOf(1L, rows.instant("window_start").plusSeconds(policy.rateWindowSeconds).epochSecond - now.epochSecond)
+                    if (rows.getInt("attempts") > limit)
+                        maxOf(1L, rows.instant("window_start").plusSeconds(windowSeconds).epochSecond - now.epochSecond)
                     else null
                 }
             }

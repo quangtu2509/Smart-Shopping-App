@@ -147,7 +147,7 @@ class RouteController(private val gateway: PlanGateway, private val scope: Corou
             }
         }
     }
-    private fun message(failure: Exception, offline: String) = when ((failure as? AuthFailure.Http)?.code) {
+    private fun message(failure: Exception, offline: String) = tooFast(failure) ?: when ((failure as? AuthFailure.Http)?.code) {
         "MAP_PROVIDER_UNCONFIGURED" -> "Máy chủ chưa cấu hình dịch vụ bản đồ. Bạn vẫn có thể bắt đầu mua theo danh sách."
         "MAP_PROVIDER_UNAVAILABLE" -> "Dịch vụ bản đồ đang lỗi. Thử lại sau; danh sách mua vẫn dùng được."
         "VERSION_CONFLICT", "INVALID_STATE" -> "Kế hoạch đã thay đổi. Quay lại danh sách và mở lại tuyến."

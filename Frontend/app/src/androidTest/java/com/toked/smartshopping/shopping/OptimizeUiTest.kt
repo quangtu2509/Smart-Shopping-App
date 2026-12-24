@@ -33,6 +33,20 @@ class OptimizeUiTest {
         compose.onNodeWithText("Thiếu: Bánh quy", substring = true).assertIsDisplayed(); compose.onNodeWithText("Rẻ nhất").assertDoesNotExist()
         compose.onNodeWithText("Tìm cách mua tốt hơn").performClick(); assertEquals(OptimizeAction.Optimize, actions.single())
     }
+    @Test fun largestTextInTheDarkThemeKeepsEveryActionReachable() {
+        val baskets = BasketComparison(listOf(Basket(Selection("r1", null), BigDecimal("1260000"), BigDecimal("1260000"), 2, 2, emptyList()), Basket(Selection("r2", null), BigDecimal("1150000"), BigDecimal("1150000"), 2, 2, emptyList())), emptyList())
+        val run = SuggestionRun("r", listOf(Suggestion("s1", offer("Sữa tươi", "r2", "30000"), Quantity.parse("2"), "ESSENTIAL", "Đã mua 3 lần", BigDecimal("60000"), emptyList())), emptyList())
+        var state by mutableStateOf(OptimizeUiState(OptimizeScreen.BASKETS, view, baskets))
+        compose.setContent { LargeDark { OptimizeContent(state, refs, {}) } }
+        val list = compose.onNodeWithTag("optimize-content")
+        fun reach(name: String, vararg texts: String) = texts.forEachIndexed { i, text -> list.performScrollToNode(hasText(text, substring = true)); compose.onNodeWithText(text, substring = true).assertIsDisplayed(); compose.assertNoCutText("$name-$i") }
+        reach("large-baskets", "Rẻ nhất", "Đắt hơn"); compose.onNodeWithText("Tìm cách mua tốt hơn").assertIsDisplayed()
+        compose.runOnIdle { state = OptimizeUiState(OptimizeScreen.OPTIONS, view, run = OptimizationRun("r", listOf(option), emptyList()), optionId = "o1", chosen = setOf("a1", "a2")) }
+        reach("large-options", "Cân bằng", "Mua Gạo ST25 tại WinMart", "Giá có thể khác."); compose.onNodeWithText("Áp dụng 2 thay đổi").assertIsDisplayed()
+        compose.runOnIdle { state = state.copy(confirm = true) }; compose.onNodeWithText("Đồng ý đổi").assertIsDisplayed(); compose.assertNoCutText("large-essential-dialog")
+        compose.runOnIdle { state = OptimizeUiState(OptimizeScreen.SUGGEST, view, suggestions = run, chosen = setOf("s1")) }
+        reach("large-suggestions", "Đã mua 3 lần"); compose.onNodeWithText("Thêm 1 món · 60.000 ₫").assertIsDisplayed()
+    }
     @Test fun suggestionsSayWhyAndWarnBeforeGoingOverBudget() {
         val actions = mutableListOf<OptimizeAction>()
         val run = SuggestionRun("r", listOf(Suggestion("s1", offer("Sữa tươi", "r2", "30000"), Quantity.parse("2"), "ESSENTIAL", "Đã mua 3 lần", BigDecimal("60000"), emptyList())), emptyList())

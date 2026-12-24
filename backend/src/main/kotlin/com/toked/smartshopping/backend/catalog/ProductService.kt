@@ -42,7 +42,7 @@ class ProductService(private val db: Database, private val auth: AuthService, pr
             val offers = query(c, """SELECT o.payload,e.fetched_at,s.error_code,b.name AS brand_name FROM catalog_entries e JOIN shopping_offers o ON o.kind='CATALOG' AND o.id=e.offer_id
                 JOIN shopping_products p ON p.id=o.product_id LEFT JOIN shopping_brands b ON b.id=p.brand_id JOIN catalog_sources s ON s.retailer_id=e.retailer_id
                 WHERE e.active AND e.retailer_id=? AND (?::text IS NULL OR ?=ANY(e.category_ids))
-                AND (?::text IS NULL OR position(lower(?) in lower(concat(p.payload->>'name',' ',b.name)))>0) AND (?::text IS NULL OR o.id>?) ORDER BY o.id LIMIT ?""",
+                AND (?::text IS NULL OR position((SELECT shopping_search_text(?)) in concat(p.search_name,' ',b.search_name))>0) AND (?::text IS NULL OR o.id>?) ORDER BY o.id LIMIT ?""",
                 store.retailer_id, category, category, q, q, token.after, token.after, limit + 1).use { s -> s.executeQuery().use { r -> buildList { while (r.next()) add(offer(r, null, true)) } } }
             val page = offers.take(limit)
             StoreCatalog(store, page.map { o -> val p = o.product!!
@@ -240,7 +240,7 @@ class ProductService(private val db: Database, private val auth: AuthService, pr
             JOIN shopping_products p ON p.id=o.product_id LEFT JOIN shopping_brands b ON b.id=p.brand_id
             JOIN catalog_sources s ON s.retailer_id=e.retailer_id
             WHERE e.active AND e.retailer_id=ANY(?::text[]) AND e.category_ids && ?::text[] AND o.currency=?
-            AND (?::text IS NULL OR position(lower(?) in lower(concat(p.payload->>'name',' ',b.name)))>0)
+            AND (?::text IS NULL OR position((SELECT shopping_search_text(?)) in concat(p.search_name,' ',b.search_name))>0)
             AND (?::text IS NULL OR p.brand_id=?) AND (?::text IS NULL OR p.id=?)"""
     }
     private data class SourceStatus(val status: String, val error: String?, val fetched: java.time.Instant?, val retry: Int?)

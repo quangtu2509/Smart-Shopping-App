@@ -42,6 +42,8 @@ Password dùng Argon2id với salt 16 byte, memory 19 MiB, iterations 2, paralle
 | LOGIN_LOCK_THRESHOLD | 10 | Số lần password sai gây khóa tạm |
 | LOGIN_LOCK_SECONDS | 900 | Khóa tạm 15 phút; credential sai luôn 401 |
 
+Mỗi tài khoản còn có giới hạn riêng mỗi phút, khai báo trong `Application.kt`: tìm sản phẩm 120, bản đồ và tuyến 30, so giỏ/tối ưu/gợi ý 30. Giới hạn này không chặn được hạn mức theo ngày của Geoapify.
+
 Rate limit lưu trong PostgreSQL để áp dụng giữa các backend process. Các giá trị này là cấu hình local ban đầu, cần đánh giá tải/production trước phát hành. Không tin forwarded headers từ proxy chưa cấu hình. Argon2 chạy cùng JDBC trên Dispatchers.IO do request quản lý; không tạo coroutine scope tách rời. Chưa tích hợp nguồn password rò rỉ, hosting/TLS, cleanup định kỳ lịch sử token/rate bucket hoặc chính sách vận hành production; những phần này phải hoàn thiện trước release.
 
 ## Kiểm chứng trên PostgreSQL tạm

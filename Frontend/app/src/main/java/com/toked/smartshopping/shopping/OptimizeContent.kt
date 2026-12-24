@@ -4,9 +4,11 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -68,14 +70,14 @@ fun OptimizeContent(state: OptimizeUiState, references: PlanUiState, onAction: (
         }
     }
     if (state.confirm) AlertDialog(onDismissRequest = { onAction(OptimizeAction.CancelEssential) }, title = { Text("Đổi món thiết yếu?") },
-        text = { Text(state.essential.joinToString("\n") { "• " + actionText(it, state.option!!, view, references) }) },
+        text = { Text(state.essential.joinToString("\n") { "• " + actionText(it, state.option!!, view, references) }, Modifier.verticalScroll(rememberScrollState())) },
         dismissButton = { TextButton({ onAction(OptimizeAction.CancelEssential) }) { Text("Xem lại") } },
         confirmButton = { TextButton({ onAction(OptimizeAction.ConfirmEssential) }) { Text("Đồng ý đổi") } })
 }
 
 @Composable private fun Modes(state: OptimizeUiState, onAction: (OptimizeAction) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for ((value, label) in listOf("CHEAPEST" to "Rẻ nhất", "CONVENIENT" to "Thuận tiện", "BALANCED" to "Cân bằng"))
                 FilterChip(state.mode == value, { onAction(OptimizeAction.Mode(value)) }, { Text(label) }, enabled = !state.busy)
         }

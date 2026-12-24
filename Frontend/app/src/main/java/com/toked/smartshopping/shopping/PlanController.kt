@@ -100,7 +100,10 @@ class PlanController(private val gateway: PlanGateway, private val scope: Corout
     val store = StoreController(gateway, scope, { saved ->
         map.saved(saved)
         mutable.update { it.copy(stores = it.stores + (saved.id to saved), branches = it.branches.map { b -> if (b.id == saved.id) saved else b }) }
-    }, onSessionEnded)
+    }, onSessionEnded, { gone ->
+        // `stores` keeps the name for finished Plans that still mention it.
+        map.removed(gone); mutable.update { it.copy(branches = it.branches.filterNot { b -> b.id == gone.id }) }
+    })
     val optimize = OptimizeController(gateway, scope, { view, applied ->
         catalog.sync(view); list.open(view, applied)
         mutable.update { it.copy(saved = view, draft = PlanDraft.from(view.plan), listOpen = it.listOpen || applied != null) }

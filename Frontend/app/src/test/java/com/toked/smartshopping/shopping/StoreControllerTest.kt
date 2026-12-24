@@ -36,6 +36,8 @@ class StoreControllerTest {
         override suspend fun saveStoreProduct(storeId: String, productId: String?, mutation: PlanMutation): StoreProductChange { products += productId to mutation; check(); return StoreProductChange(5, eggs.copy(id = productId ?: "p2")) }
         override suspend fun setStoreOffer(storeId: String, productId: String, mutation: PlanMutation): StoreProductChange { prices += mutation; check(); return StoreProductChange(6, eggs) }
         override suspend fun removeStoreProduct(storeId: String, productId: String, version: Int, offerOnly: Boolean): Int { removed += version to offerOnly; check(); return version + 1 }
+        val deleted = mutableListOf<Pair<String, Int>>()
+        override suspend fun deleteStore(storeId: String, version: Int) { deleted += storeId to version; check() }
     }
     private fun TestScope.controller(g: Gateway, saved: (PlanStore) -> Unit = {}) = StoreController(g, backgroundScope + UnconfinedTestDispatcher(testScheduler), saved, {})
 
@@ -81,6 +83,20 @@ class StoreControllerTest {
         with(c.state.value) { assertNull(place); assertNull(product); assertNull(price); assertNull(removing) }
     }
 
+    @Test fun deletingAStoreAsksFirstAndSaysWhenAPlanStillUsesIt() = runTest {
+        val g = Gateway(); val gone = mutableListOf<String>()
+        val c = StoreController(g, backgroundScope + UnconfinedTestDispatcher(testScheduler), {}, {}, { gone += it.id })
+        c.onAction(StoreAction.Open(mine)); c.onAction(StoreAction.EditStore); c.onAction(StoreAction.ConfirmDelete); assertTrue("asks first", g.deleted.isEmpty())
+        c.onAction(StoreAction.AskDelete); c.onAction(StoreAction.Back); assertFalse(c.state.value.deleting); assertNotNull(c.state.value.place)
+        c.onAction(StoreAction.AskDelete); g.failure = AuthFailure.Http(409, "STORE_IN_USE", emptyMap(), null); c.onAction(StoreAction.ConfirmDelete)
+        assertTrue(c.state.value.error!!.contains("kế hoạch chưa hoàn tất")); assertTrue(c.state.value.open); assertTrue(gone.isEmpty())
+        g.failure = AuthFailure.Http(429, "RATE_LIMITED", emptyMap(), 12); c.onAction(StoreAction.ConfirmDelete); assertTrue(c.state.value.error!!.contains("12 giây"))
+        c.onAction(StoreAction.ConfirmDelete); assertEquals("s1" to 4, g.deleted.last()); assertEquals(listOf("s1"), gone); assertFalse(c.state.value.open); assertFalse(c.state.value.busy)
+        c.onAction(StoreAction.Open(mine)); c.onAction(StoreAction.AskDelete); g.failure = AuthFailure.Http(404, "RESOURCE_NOT_FOUND", emptyMap(), null); c.onAction(StoreAction.ConfirmDelete)
+        assertEquals("already deleted counts as deleted", 2, gone.size); assertFalse(c.state.value.open)
+        g.listed = mine.copy(private = false, retailerId = "r1"); c.onAction(StoreAction.Open(g.listed)); c.onAction(StoreAction.AskDelete); assertFalse("a chain Store", c.state.value.deleting)
+    }
+
     @Test fun apiContract() = runBlocking {
         MockWebServer().use { server -> server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
             val api = AuthApi("http://127.0.0.1:${server.port}/api/v1/", true)
@@ -97,6 +113,8 @@ class StoreControllerTest {
             server.takeRequest().let { assertEquals("POST /api/v1/private-stores/s1/products", "${it.method} ${it.path}"); assertEquals("k", it.getHeader("Idempotency-Key")) }
             server.enqueue(MockResponse().setBody("""{"data":{"store_version":4,"item":$item}}""")); assertEquals(4, api.removeStoreProduct("t", "s1", "p1", 3, true))
             server.takeRequest().let { assertEquals("DELETE /api/v1/private-stores/s1/products/p1/offer?expected_version=3", "${it.method} ${it.path}") }
+            server.enqueue(MockResponse().setResponseCode(204)); api.deleteStore("t", "s1", 4)
+            server.takeRequest().let { assertEquals("DELETE /api/v1/private-stores/s1?expected_version=4", "${it.method} ${it.path}"); assertNotNull(it.getHeader("Idempotency-Key")) }
             server.enqueue(MockResponse().setResponseCode(409).setBody("""{"error":{"code":"DUPLICATE_STORE","details":{"candidates":[$store]}}}"""))
             val failure = try { api.saveStore("t", null, PlanMutation("k2", "{}")); null } catch (e: AuthFailure.Http) { e }
             assertEquals("s1", PlanDecoders.candidates(failure!!.details["candidates"]).single().id)

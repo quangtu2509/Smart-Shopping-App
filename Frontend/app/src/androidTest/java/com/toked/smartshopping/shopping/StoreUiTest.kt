@@ -48,6 +48,33 @@ class StoreUiTest {
         compose.onNodeWithText("Ngày thấy giá:", substring = true).performClick(); compose.onNodeWithText("Chọn").assertIsDisplayed().performClick()
         compose.onNodeWithText("Lưu giá").performClick(); assertEquals(StoreAction.SavePrice, actions.last())
     }
+    @Test fun deletingAStoreIsConfirmedAndExplained() {
+        var state by mutableStateOf(StoreUiState(store = mine, place = StoreForm(mine.location!!, mine.name))); val actions = mutableListOf<StoreAction>()
+        compose.setContent { SmartShoppingTheme { StoreContent(state, { actions += it }, PlanUiState()) } }
+        compose.onNodeWithText("Xóa cửa hàng").performScrollTo().performClick(); assertEquals(StoreAction.AskDelete, actions.last())
+        compose.runOnIdle { state = state.copy(deleting = true, error = "Cửa hàng đang nằm trong kế hoạch.") }
+        compose.onNodeWithText("Xóa Tạp hóa Cô Ba?").assertIsDisplayed(); compose.onNodeWithText("Cửa hàng đang nằm trong kế hoạch.").assertIsDisplayed()
+        compose.onNodeWithText("Xóa hẳn").performClick(); assertEquals(StoreAction.ConfirmDelete, actions.last())
+        compose.onNodeWithText("Giữ lại").performClick(); assertEquals(StoreAction.Back, actions.last())
+        compose.runOnIdle { state = StoreUiState(place = StoreForm(mine.location!!)) }; compose.onNodeWithText("Xóa cửa hàng").assertDoesNotExist()
+    }
+    @Test fun largestTextInTheDarkThemeKeepsEveryActionReachable() {
+        val base = StoreUiState(store = mine, items = listOf(eggs, salt), categories = categories, planCategories = listOf("food")); var state by mutableStateOf(base)
+        compose.setContent { LargeDark { StoreContent(state, {}, PlanUiState()) } }
+        val list = compose.onNodeWithTag("store-products")
+        compose.assertNoCutText("large-store", mine.name)
+        list.performScrollToNode(hasText("Thêm vào danh sách")); compose.onNodeWithText("Thêm vào danh sách").assertIsDisplayed(); compose.assertNoCutText("large-store-product", mine.name)
+        fun show(name: String, next: StoreUiState, vararg reachable: String) {
+            compose.runOnIdle { state = next }
+            reachable.forEach { compose.onNodeWithText(it).performScrollTo().assertIsDisplayed() }
+            compose.assertNoCutText(name, mine.name)
+        }
+        show("large-product-dialog", base.copy(product = ProductForm("p1", "Trứng gà", "food", "chục", "10")), "Đang bán", "Thực phẩm"); compose.onNodeWithText("Lưu món").assertIsDisplayed()
+        show("large-price-dialog", base.copy(price = PriceForm(eggs, "35000")), "Còn hàng", "Xóa giá này"); compose.onNodeWithText("Lưu giá").assertIsDisplayed()
+        show("large-remove-dialog", base.copy(removing = eggs)); compose.onNodeWithText("Xóa món").assertIsDisplayed()
+        show("large-store-form", base.copy(place = StoreForm(mine.location!!, mine.name, mine.address!!)), "Xóa cửa hàng"); compose.onNodeWithText("Lưu cửa hàng").assertIsDisplayed()
+        show("large-delete-dialog", state.copy(deleting = true)); compose.onNodeWithText("Xóa hẳn").assertIsDisplayed()
+    }
     @Test fun chainStoresAreReadOnly() {
         compose.setContent { SmartShoppingTheme { StoreContent(StoreUiState(store = mine.copy(retailerId = "r1", private = false, name = "WinMart Lê Lợi"), items = listOf(eggs),
             warnings = listOf("Giá theo chuỗi, chưa xác nhận riêng cho chi nhánh.")), {}, PlanUiState()) } }

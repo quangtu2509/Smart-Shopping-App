@@ -54,6 +54,8 @@ class MapController(private val gateway: PlanGateway, private val scope: Corouti
     /** A Store the User just created or edited shows at once, without another search. */
     fun saved(store: PlanStore) = mutable.update { if (it.opened) it.copy(stores = it.stores.filterNot { s -> s.id == store.id } + store, selected = store.id) else it }
 
+    fun removed(store: PlanStore) = mutable.update { it.copy(stores = it.stores.filterNot { s -> s.id == store.id }, selected = it.selected.takeIf { id -> id != store.id }, message = "Đã xóa ${store.name}.") }
+
     fun onAction(action: MapAction) {
         val s = state.value
         when (action) {
@@ -151,7 +153,7 @@ class MapController(private val gateway: PlanGateway, private val scope: Corouti
         try { block() } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { if (failure is AuthFailure.SessionEnded) { clear(); onSessionEnded() } else onError(failure) }
     }
-    private fun message(failure: Exception, what: String) = when ((failure as? AuthFailure.Http)?.code) {
+    private fun message(failure: Exception, what: String) = tooFast(failure) ?: when ((failure as? AuthFailure.Http)?.code) {
         "MAP_PROVIDER_UNCONFIGURED" -> "Máy chủ chưa cấu hình dịch vụ bản đồ."
         "MAP_PROVIDER_UNAVAILABLE" -> "$what Dịch vụ bản đồ đang lỗi, thử lại sau."
         null -> "$what Kiểm tra kết nối rồi thử lại."

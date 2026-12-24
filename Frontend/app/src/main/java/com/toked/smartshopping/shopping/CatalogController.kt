@@ -165,7 +165,7 @@ class CatalogController(private val gateway: PlanGateway, private val scope: Cor
             mutable.update { it.copy(nextCursor=null,error="Dữ liệu đã thay đổi. Tải lại danh sách từ đầu.") };return
         }
         if(failure is AuthFailure.Http && failure.status==429) countdown(failure.retryAfter?.coerceIn(1,3600) ?: 1)
-        mutable.update { it.copy(error=if(more) "Chưa tải được trang tiếp theo. Các sản phẩm đã tải được giữ lại." else "Chưa tải được danh sách sản phẩm. Kiểm tra kết nối và thử lại.") }
+        mutable.update { it.copy(error=tooFast(failure) ?: if(more) "Chưa tải được trang tiếp theo. Các sản phẩm đã tải được giữ lại." else "Chưa tải được danh sách sản phẩm. Kiểm tra kết nối và thử lại.") }
     }
     /** API-LIST-02: one listed unit of the Offer; the server recomputes totals and rejects stale versions. */
     private fun add(offer: Offer) {

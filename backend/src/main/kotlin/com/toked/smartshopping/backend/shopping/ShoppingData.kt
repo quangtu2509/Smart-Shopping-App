@@ -463,7 +463,7 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
         if (retailerIds.size > 3 || retailerIds.any { it.isBlank() } || retailerIds.distinct().size != retailerIds.size) invalid("retailer_ids", "INVALID_SELECTION")
         val token = ShoppingCursor(listOf(owner.toString(), "stores", bbox, q, retailers), cursor)
         // The non-geographic list feeds the Plan form; hundreds of map-only branches would bury the chain's own list there.
-        val rows = query(c, """SELECT payload,owner_id FROM shopping_stores WHERE (visibility='PUBLIC' OR owner_id=?)
+        val rows = query(c, """SELECT payload,owner_id FROM shopping_stores WHERE deleted_at IS NULL AND (visibility='PUBLIC' OR owner_id=?)
             AND (?::numeric IS NOT NULL OR NOT starts_with(id,'$OSM_STORE'))
             AND (?::numeric IS NULL OR (payload->'location'->>'longitude')::numeric BETWEEN ? AND ?)
             AND (?::numeric IS NULL OR (payload->'location'->>'latitude')::numeric BETWEEN ? AND ?)
@@ -539,7 +539,7 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
             shoppingJson.decodeFromString(r.getString(1))
         } }
     }
-    internal fun store(id: String): StoreSnapshot = query(c, "SELECT payload,owner_id FROM shopping_stores WHERE id=? AND (visibility='PUBLIC' OR owner_id=?)", id, owner).use { s ->
+    internal fun store(id: String): StoreSnapshot = query(c, "SELECT payload,owner_id FROM shopping_stores WHERE id=? AND deleted_at IS NULL AND (visibility='PUBLIC' OR owner_id=?)", id, owner).use { s ->
         s.executeQuery().use { r ->
             if (!r.next()) throw ApiFailure(404, "RESOURCE_NOT_FOUND")
             shoppingJson.decodeFromString<StoreSnapshot>(r.getString(1)).copy(can_edit = r.getObject("owner_id") == owner)
@@ -556,7 +556,7 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
     protected fun privateProducts(store: StoreSnapshot, category: String?, q: String?, id: String?, after: String?, limit: Int): List<StoreProduct> =
         query(c, """SELECT sp.*,p.payload AS product_payload,o.payload AS offer_payload FROM shopping_store_products sp
             LEFT JOIN shopping_products p ON p.id=sp.product_id LEFT JOIN shopping_offers o ON o.kind='PRIVATE' AND o.store_id=sp.store_id AND o.store_product_id=sp.id
-            WHERE sp.store_id=? AND (?::text IS NULL OR sp.category_id=?) AND (?::text IS NULL OR position(lower(?) in lower(coalesce(sp.custom_name,p.payload->>'name','')))>0)
+            WHERE sp.store_id=? AND (?::text IS NULL OR sp.category_id=?) AND (?::text IS NULL OR position((SELECT shopping_search_text(?)) in shopping_search_text(coalesce(sp.custom_name,p.payload->>'name','')))>0)
             AND (?::text IS NULL OR sp.id=?) AND (?::text IS NULL OR sp.id>?) ORDER BY sp.id LIMIT ?""", store.id, category, category, q, q, id, id, after, after, limit).use { s ->
             s.executeQuery().use { r -> buildList { while (r.next()) {
                 val product = r.getString("product_payload")?.let { shoppingJson.decodeFromString<Product>(it) }

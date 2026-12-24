@@ -120,7 +120,7 @@ class OptimizeController(private val gateway: PlanGateway, private val scope: Co
             if (failure is AuthFailure.SessionEnded) { clear(); onSessionEnded(); return }
             val code = (failure as? AuthFailure.Http)?.code
             if (code == "VERSION_CONFLICT" || code == "RESULT_STALE") { reload(); return }
-            mutable.update { it.copy(busy = false, error = when {
+            mutable.update { it.copy(busy = false, error = tooFast(failure) ?: when {
                 code == "NO_VALID_OPTIONS" && it.screen == OptimizeScreen.SUGGEST -> "Chưa có gợi ý: chưa có lịch sử mua hay sở thích phù hợp, hoặc giá đã quá 7 ngày."
                 code == "EMPTY_LIST" -> "Danh sách đang trống. Thêm sản phẩm trước."
                 code == "INVALID_STATE" -> "Kế hoạch đã chốt hoặc không còn chỉnh sửa được."

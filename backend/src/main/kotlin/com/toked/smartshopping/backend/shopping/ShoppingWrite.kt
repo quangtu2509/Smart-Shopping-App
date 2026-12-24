@@ -550,7 +550,7 @@ class ShoppingWrite internal constructor(c: Connection, owner: UUID, clock: Cloc
         return store(store.id)
     }
     /** Stores this User may see within 50 m, nearest first; the box only keeps the scan small. */
-    private fun nearbyStores(at: Coordinate): List<StoreSnapshot> = query(c, """SELECT payload,owner_id FROM shopping_stores WHERE (visibility='PUBLIC' OR owner_id=?)
+    private fun nearbyStores(at: Coordinate): List<StoreSnapshot> = query(c, """SELECT payload,owner_id FROM shopping_stores WHERE deleted_at IS NULL AND (visibility='PUBLIC' OR owner_id=?)
         AND (payload->'location'->>'latitude')::numeric BETWEEN ? AND ? AND (payload->'location'->>'longitude')::numeric BETWEEN ? AND ?""",
         owner, at.latitude - 0.001, at.latitude + 0.001, at.longitude - 0.002, at.longitude + 0.002).use { s -> s.executeQuery().use { r -> buildList {
             while (r.next()) add(shoppingJson.decodeFromString<StoreSnapshot>(r.getString(1)).copy(can_edit = r.getObject("owner_id") == owner))
@@ -571,6 +571,17 @@ class ShoppingWrite internal constructor(c: Connection, owner: UUID, clock: Cloc
             AND r.payload->'stops' @> ?::jsonb""", owner, buildJsonArray { addJsonObject { put("store_id", id) } }.toString())
         return saveStore(store.copy(name = name?.let { label(it, "name", 200) } ?: store.name, location = location ?: store.location,
             address = if (changeAddress) address?.let { label(it, "address", 300) } else store.address))
+    }
+    /** API-STORE-10. Plans still in use keep their Store; finished Plans, Sessions and History keep their own snapshots. */
+    fun deletePrivateStore(id: String, expected: Int) {
+        ownStore(id, expected)
+        val plans = query(c, """SELECT count(*) FROM shopping_plan_selections s JOIN shopping_plans p ON p.id=s.plan_id
+            WHERE s.store_id=? AND p.deleted_at IS NULL AND p.status NOT IN ('COMPLETED','CANCELLED','EXPIRED')""", id).use { s -> s.executeQuery().use { it.next(); it.getInt(1) } }
+        if (plans > 0) throw ApiFailure(409, "STORE_IN_USE", details = buildJsonObject { put("plan_count", plans) })
+        execute(c, "DELETE FROM shopping_offers WHERE kind='PRIVATE' AND store_id=?", id)
+        execute(c, "DELETE FROM shopping_store_products WHERE store_id=?", id)
+        execute(c, "DELETE FROM shopping_stores s WHERE id=? AND owner_id=? AND NOT EXISTS (SELECT 1 FROM shopping_plan_selections WHERE store_id=s.id)", id, owner)
+        execute(c, "UPDATE shopping_stores SET deleted_at=? WHERE id=? AND owner_id=?", clock.instant(), id, owner)
     }
     private fun changed(store: StoreSnapshot, productId: String): StoreProductChange = saveStore(store).let {
         StoreProductChange(it.version, privateProducts(it, null, null, productId, null, 1).single())

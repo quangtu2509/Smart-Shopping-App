@@ -97,6 +97,7 @@ interface AuthGateway {
     suspend fun saveStoreProduct(accessToken: String, storeId: String, productId: String?, mutation: PlanMutation): StoreProductChange = throw AuthFailure.Unconfigured()
     suspend fun setStoreOffer(accessToken: String, storeId: String, productId: String, mutation: PlanMutation): StoreProductChange = throw AuthFailure.Unconfigured()
     suspend fun removeStoreProduct(accessToken: String, storeId: String, productId: String, version: Int, offerOnly: Boolean): Int = throw AuthFailure.Unconfigured()
+    suspend fun deleteStore(accessToken: String, storeId: String, version: Int): Unit = throw AuthFailure.Unconfigured()
     suspend fun shoppingProfile(accessToken: String): ShoppingProfile = throw AuthFailure.Unconfigured()
     suspend fun saveShoppingProfile(accessToken: String, patch: ProfilePatch): ShoppingProfile = throw AuthFailure.Unconfigured()
     suspend fun references(accessToken: String, kind: String, cursor: String? = null): ReferencePage = throw AuthFailure.Unconfigured()
@@ -347,6 +348,10 @@ class AuthApi(baseUrl: String, allowLocalHttp: Boolean = false) : AuthGateway {
     override suspend fun removeStoreProduct(accessToken: String, storeId: String, productId: String, version: Int, offerOnly: Boolean): Int = PlanDecoders.storeVersion(
         request("private-stores", "DELETE", accessToken = accessToken, segments = listOfNotNull(storeId, "products", productId, "offer".takeIf { offerOnly }),
             idempotencyKey = java.util.UUID.randomUUID().toString(), query = mapOf("expected_version" to version.toString())))
+    override suspend fun deleteStore(accessToken: String, storeId: String, version: Int) {
+        request("private-stores", "DELETE", accessToken = accessToken, expected = 204, segment = storeId,
+            idempotencyKey = java.util.UUID.randomUUID().toString(), query = mapOf("expected_version" to version.toString()))
+    }
     override suspend fun deleteTemplate(accessToken: String, id: String, version: Int) {
         request("templates", "DELETE", accessToken = accessToken, expected = 204, segment = id,
             idempotencyKey = java.util.UUID.randomUUID().toString(), query = mapOf("expected_version" to version.toString()))

@@ -89,6 +89,7 @@ class PrivateStoresTest {
         val edited = send(HttpMethod.Patch, "/private-stores/${store.id}/products/${eggs.item.id}", """{"expected_version":4,"status":"INACTIVE","package_size":"10"}""").data().to<StoreProductChange>()
         assertEquals("INACTIVE" to "10", edited.item.status to edited.item.package_size)
         val listed = send(HttpMethod.Get, "/stores/${store.id}/catalog?q=tr%E1%BB%A9ng").data().to<StoreCatalog>()
+        assertEquals(1, send(HttpMethod.Get, "/stores/${store.id}/catalog?q=TRUNG%20ga").data().to<StoreCatalog>().items.size, "accents and case do not matter")
         assertEquals(CatalogStatus.READY, listed.status); assertEquals(eggs.item.id, listed.items.single().id); assertEquals(5, listed.store.version)
         assertEquals(CatalogStatus.EMPTY, send(HttpMethod.Get, "/stores/${store.id}/catalog?category_id=plan-home").data().to<StoreCatalog>().status)
 
@@ -153,5 +154,35 @@ class PrivateStoresTest {
         assertFalse(proposal.route_recalculation_required, "the store is already on the route")
         send(HttpMethod.Delete, "/private-stores/${store.id}/products/$eggs?expected_version=12").data()
         assertEquals("40000", plans.session(token, session.id).items.single().selected_price_snapshot!!.price, "deleting a product keeps what was already chosen")
+
+        assertEquals(409 to "STORE_IN_USE", send(HttpMethod.Delete, "/private-stores/${store.id}?expected_version=13").error())
+        val open = plans.session(token, session.id); val left = open.items.joinToString(",") { "\"${it.id}\"" }
+        send(HttpMethod.Post, "/shopping-sessions/${session.id}/complete", """{"expected_version":${open.version},"confirmed_skip_pending_ids":[$left]}""").data()
+        assertEquals(204, send(HttpMethod.Delete, "/private-stores/${store.id}?expected_version=13").status.value)
+        assertEquals(404 to "RESOURCE_NOT_FOUND", send(HttpMethod.Get, "/stores/${store.id}").error())
+        assertEquals("Tạp hóa Cô Ba", plans.session(token, session.id).items.single().store_snapshot!!.name, "the finished Session keeps its snapshot")
+        assertEquals(store.id, plans.get(token, id).plan.selections.single().store_id, "the finished Plan stays readable")
+        store("Quán mới", 10.52); send(HttpMethod.Get, "/map/stores?limit=100").bodyAsText().let { assertFalse(store.id in it); assertTrue("Quán mới" in it) }
+    }
+
+    @Test fun anUnusedStoreIsDeletedWithItsProducts() = testApplication {
+        application { authModule(auth) }
+        val store = store(); price(store, product(store, 1).item.id, 2, "35000").data()
+        assertEquals(404 to "RESOURCE_NOT_FOUND", send(HttpMethod.Delete, "/private-stores/${store.id}?expected_version=3", access = stranger.tokens.access_token).error())
+        assertEquals(403 to "READ_ONLY_STORE", send(HttpMethod.Delete, "/private-stores/plan-branch-a?expected_version=1").error())
+        assertEquals(409 to "VERSION_CONFLICT", send(HttpMethod.Delete, "/private-stores/${store.id}?expected_version=2").error())
+        assertEquals(422, send(HttpMethod.Delete, "/private-stores/${store.id}").status.value)
+        assertEquals(204, send(HttpMethod.Delete, "/private-stores/${store.id}?expected_version=3").status.value)
+        for ((table, column) in listOf("shopping_stores" to "id", "shopping_store_products" to "store_id", "shopping_offers" to "store_id"))
+            assertEquals(0, db.transaction { c -> query(c, "SELECT count(*) FROM $table WHERE $column=?", store.id).use { s -> s.executeQuery().use { it.next(); it.getInt(1) } } }, table)
+    }
+
+    @Test fun mapRequestsAreLimitedPerUserAndNotSharedWithSearch() = testApplication {
+        application { authModule(auth) }
+        suspend fun nearby(access: String) = send(HttpMethod.Post, "/map/geocode", """{"query":"Chợ Lớn"}""", access)
+        repeat(30) { assertNotEquals(429, nearby(token).status.value) }
+        val limited = nearby(token); assertEquals("RATE_LIMITED", limited.error().second); assertTrue(limited.headers["Retry-After"]!!.toInt() in 1..60)
+        assertNotEquals(429, nearby(stranger.tokens.access_token).status.value, "another User has an own limit")
+        assertEquals(200, send(HttpMethod.Get, "/map/stores").status.value, "the store list of the Plan form is not a map search")
     }
 }
