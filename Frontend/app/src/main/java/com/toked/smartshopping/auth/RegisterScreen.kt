@@ -6,6 +6,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -128,6 +129,8 @@ fun AuthContent(
     }
     if (state.page == AuthPage.HOME_ENTRY) {
         SessionDialogs(session, onSessionAction)
+        // Home leaves the composition while another screen is open; keep its tab so Back returns there.
+        val homeState = rememberSaveableStateHolder()
         if (store.open) {
             // While shopping, a chosen product goes to the Session's own quantity and route questions, which wait under this screen.
             StoreContent(store, onStoreAction, plans.copy(retailers = plans.retailers.ifEmpty { map.retailers }), modifier, if (session.open) picker else catalog,
@@ -145,7 +148,7 @@ fun AuthContent(
             PlanContent(plans, onPlanAction, modifier, catalog, onCatalogAction, list, onListAction, openStore)
             return
         }
-        key(state.account?.userId) {
+        homeState.SaveableStateProvider(state.account?.userId.orEmpty()) {
             HomeContent(
                 email = state.account?.email.orEmpty(),
                 maxStores = state.account?.maxStores ?: 3,

@@ -225,6 +225,11 @@ class SessionControllerTest {
     private fun historyJson() = """{"id":"h1","session_id":"s1","plan_id":"p1","plan_revision":1,"initial_items":[],"final_items":[${itemJson("i1", "PURCHASED", true)},${itemJson("i2", "SKIPPED_AT_COMPLETION", false)}],
         "final_purchased_total":"30000","is_complete":true,"missing_purchased_price_item_ids":[],"currency":"VND","completed_at":"2026-11-15T03:00:00.123Z","warnings":[]}"""
 
+    @Test fun historyLinksAReplacementWithTheItemItReplaced() {
+        val old = item("cũ", "REPLACED"); val new = item("mới", "PURCHASED").copy(origin = "REPLACEMENT", replacesId = "cũ"); val added = item("thêm", "PURCHASED").copy(origin = "ADDED_DURING_SHOPPING"); val plain = item("thường", "PURCHASED")
+        val items = listOf(old, new, added, plain)
+        assertEquals(listOf("Thay bằng Món mới ×1", "Thay cho Món cũ ×1", "Thêm lúc mua", null), items.map { historyNote(it, items) })
+    }
     @Test fun apiResumesAnActiveSessionAndDecodesSnapshotsWithoutInventingPrices() = runTest {
         val server = MockWebServer(); server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
         try {
@@ -250,7 +255,7 @@ class SessionControllerTest {
             server.enqueue(MockResponse().setBody("""{"data":{"session":${JSONObject(sessionJson()).getJSONObject("data")},"history":${historyJson()}}}"""))
             val history = api.completeSession("access", "s1", PlanMutation("done", """{"expected_version":2,"confirmed_skip_pending_ids":["i2"]}"""))
             assertEquals("/api/v1/shopping-sessions/s1/complete", server.takeRequest().path)
-            assertEquals("h1", history.id); assertEquals(listOf("PURCHASED", "SKIPPED_AT_COMPLETION"), history.items.map { it.status }); assertTrue(history.complete)
+            assertEquals("h1", history.id); assertEquals(listOf("INITIAL_PLAN" to null, "INITIAL_PLAN" to null), history.items.map { it.origin to it.replacesId }); assertEquals(listOf("PURCHASED", "SKIPPED_AT_COMPLETION"), history.items.map { it.status }); assertTrue(history.complete)
             server.enqueue(MockResponse().setBody("""{"data":{"items":[${historyJson()}],"next_cursor":"next"}}"""))
             val page = api.histories("access", "after")
             assertEquals("next", page.nextCursor); assertEquals("after", server.takeRequest().requestUrl!!.queryParameter("cursor"))

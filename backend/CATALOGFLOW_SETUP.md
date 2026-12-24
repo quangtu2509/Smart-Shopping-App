@@ -1,6 +1,6 @@
 # CatalogFlow — cấu hình và kiểm tra API
 
-Nguồn được người dùng chọn ngày 27/10/2026: [CatalogFlow](https://crawl-data-rosy.vercel.app/), website crawl do người dùng tự triển khai. Dicho.site không còn được dùng theo xác nhận của người dùng.
+Nguồn được người dùng chọn ngày 27/10/2026: [CatalogFlow](https://crawldata-smoky.vercel.app/), website crawl do người dùng tự triển khai. Dicho.site không còn được dùng theo xác nhận của người dùng.
 
 Đường kết nối cần triển khai: **Android → API Smart Shopping → Product Service/adapter → CatalogFlow**. Khóa CatalogFlow chỉ nằm trên máy backend. Access token đăng nhập Smart Shopping và khóa provider là hai loại khác nhau.
 

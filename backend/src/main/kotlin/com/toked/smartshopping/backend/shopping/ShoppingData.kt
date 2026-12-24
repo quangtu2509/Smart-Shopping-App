@@ -524,11 +524,14 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
         if (r.next()) shoppingJson.decodeFromString<Offer>(r.getString(1)) else null
     } }
     /** Only while the product is still sold in the unit the item was added with; hidden, deleted or re-unit products count as gone. */
-    private fun privateOffer(offerId: String, unit: String): Offer? = query(c, """SELECT o.payload FROM shopping_offers o JOIN shopping_store_products sp ON sp.id=o.store_product_id
+    private fun privateOffer(offerId: String, unit: String): Offer? = query(c, """SELECT o.payload,p.payload->>'unit' AS product_unit,sp.unit,sp.package_size FROM shopping_offers o JOIN shopping_store_products sp ON sp.id=o.store_product_id
         JOIN shopping_stores s ON s.id=sp.store_id LEFT JOIN shopping_products p ON p.id=sp.product_id
-        WHERE o.kind='PRIVATE' AND o.id=? AND s.owner_id=? AND sp.status='ACTIVE' AND coalesce(p.payload->>'unit',sp.unit)=?""", offerId, owner, unit).use { s -> s.executeQuery().use { r ->
-        if (r.next()) shoppingJson.decodeFromString<Offer>(r.getString(1)) else null
+        WHERE o.kind='PRIVATE' AND o.id=? AND s.owner_id=? AND sp.status='ACTIVE'""", offerId, owner).use { s -> s.executeQuery().use { r ->
+        if (r.next() && (r.getString("product_unit") ?: saleUnit(r.getString("unit"), r.getBigDecimal("package_size"))) == unit) shoppingJson.decodeFromString<Offer>(r.getString("payload")) else null
     } }
+    /** The price of a private product is for its whole package, so a 5 kg bag must not read as a price "/ kg". */
+    private fun saleUnit(unit: String, size: java.math.BigDecimal?) =
+        if (size == null || size.compareTo(java.math.BigDecimal.ONE) == 0) unit else "gói ${size.stripTrailingZeros().toPlainString()} $unit"
     fun revision(id: UUID, revision: Int): RevisionSnapshot {
         row(id)
         return query(c, "SELECT payload FROM shopping_plan_revisions WHERE plan_id=? AND revision=?", id, revision).use { s -> s.executeQuery().use { r ->
@@ -564,7 +567,7 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
         }
     internal fun selected(ref: OfferRef): SelectedOffer {
         return query(c, """SELECT o.*,p.payload AS product_payload,sp.custom_name AS private_name,sp.unit AS private_unit,
-            sp.quantity_step AS private_step,sp.category_id AS private_category,sp.product_id AS private_product,sp.status AS private_status
+            sp.package_size AS private_size,sp.quantity_step AS private_step,sp.category_id AS private_category,sp.product_id AS private_product,sp.status AS private_status
             FROM shopping_offers o LEFT JOIN shopping_products p ON p.id=o.product_id
             LEFT JOIN shopping_store_products sp ON sp.id=o.store_product_id AND sp.store_id=o.store_id
             WHERE o.kind=? AND o.id=? FOR SHARE OF o""", ref.kind.name, ref.id).use { s -> s.executeQuery().use { r ->
@@ -583,7 +586,7 @@ open class ShoppingRead internal constructor(protected val c: Connection, protec
                     if (r.getString("private_status") != "ACTIVE") throw ApiFailure(409, "OFFER_UNAVAILABLE")
                 }
             }
-            SelectedOffer(offer, product, store, r.getString("private_name"), product?.unit ?: r.getString("private_unit"),
+            SelectedOffer(offer, product, store, r.getString("private_name"), product?.unit ?: saleUnit(r.getString("private_unit"), r.getBigDecimal("private_size")),
                 product?.quantity_step ?: r.getBigDecimal("private_step").toPlainString(), product?.category_id ?: r.getString("private_category"))
         } }
     }

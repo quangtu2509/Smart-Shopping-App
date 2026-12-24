@@ -50,6 +50,20 @@ class HomeUiTest {
         compose.onNodeWithText("Chưa có mẫu đã lưu").assertIsDisplayed()
     }
 
+    @Test fun closingAnotherScreenReturnsToTheTabItWasOpenedFrom() {
+        var optimize by mutableStateOf(OptimizeUiState())
+        compose.setContent { SmartShoppingTheme(darkTheme = false) {
+            AuthContent(RegisterUiState(page = AuthPage.HOME_ENTRY), { _, _ -> }, {}, {}, {}, {}, {}, {}, optimize = optimize)
+        } }
+        compose.onNodeWithText("Mẫu").performClick()
+        compose.onNodeWithText("+ Tạo kế hoạch mới").assertDoesNotExist()
+        compose.runOnIdle { optimize = OptimizeUiState(screen = OptimizeScreen.OPTIONS) }
+        compose.onNodeWithText("Cá nhân").assertDoesNotExist()
+        compose.runOnIdle { optimize = OptimizeUiState() }
+        compose.onNodeWithText("Cá nhân").assertIsDisplayed()
+        compose.onNodeWithText("+ Tạo kế hoạch mới").assertDoesNotExist()
+    }
+
     @Test fun planCardsShowStatusAndNameMissingPricesInsteadOfZero() {
         val opened = mutableListOf<PlanAction>()
         fun money(v: String) = Money("VND", BigDecimal(v))

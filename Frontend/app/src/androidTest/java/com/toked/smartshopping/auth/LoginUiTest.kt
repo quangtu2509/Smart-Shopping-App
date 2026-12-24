@@ -169,6 +169,7 @@ class LoginUiTest {
         compose.onNodeWithContentDescription("Mật khẩu").performTextInput(password)
         compose.onNodeWithText("Đăng nhập").assertIsDisplayed().performClick()
         compose.waitUntil(30000) { vm.state.value.page == AuthPage.HOME_ENTRY }
+        compose.onNodeWithText("Cá nhân").performClick()
         compose.onNodeWithText(otherEmail).assertExists(); compose.onNodeWithText(email).assertDoesNotExist()
         val current = runBlocking { store.load()!! }
         assertEquals(other.account.userId, current.account.userId)

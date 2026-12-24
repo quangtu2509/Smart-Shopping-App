@@ -164,7 +164,7 @@ class RegisterUiTest {
             assertTrue(captureFixtureScreenshot().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
         }
         compose.onNodeWithText("Bỏ qua và tiếp tục").performClick()
-        compose.onNodeWithText("Tạo kế hoạch mua sắm").assertExists()
+        compose.onNodeWithText("+ Tạo kế hoạch mới").assertExists()
     }
 
     @Test fun encryptedStorageRoundTripAndTamperingFailsClosed() = runBlocking {
@@ -198,7 +198,7 @@ class RegisterUiTest {
         val email = "android-${UUID.randomUUID()}@gmail.com"
         compose.setContent { SmartShoppingTheme { RegisterScreen(vm) } }
         compose.waitUntil(15000) { vm.state.value.page == AuthPage.LOGIN_ENTRY }
-        compose.onNodeWithText("Đăng ký").performScrollTo().performClick()
+        compose.onNodeWithText("Đăng ký").assertIsDisplayed().performClick()
         compose.waitUntil(15000) { vm.state.value.page == AuthPage.REGISTER }
         compose.onNodeWithContentDescription("Email").performTextInput(email)
         compose.onNodeWithContentDescription("Mật khẩu").performTextInput(password)
@@ -226,7 +226,7 @@ class RegisterUiTest {
         assertEquals(email, restored.state.value.account!!.email)
         assertEquals("", vm.state.value.password)
         compose.onNodeWithText("Bỏ qua và tiếp tục").performClick()
-        compose.onNodeWithText("Tạo kế hoạch mua sắm").assertExists()
+        compose.onNodeWithText("+ Tạo kế hoạch mới").assertExists()
         runBlocking { store.clear() }
     }
 }

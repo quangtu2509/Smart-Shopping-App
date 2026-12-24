@@ -22,7 +22,10 @@ data class AddressOption(val label: String, val location: GeoPoint)
 data class PlanStorePage(val items: List<PlanStore>, val nextCursor: String?, val warnings: List<String>, val attribution: List<String>)
 /** STORE-02: `custom` is false when the name comes from the shared catalog; `offer` null means no price yet, never 0 ₫. */
 data class StoreProduct(val id: String, val name: String, val custom: Boolean, val categoryId: String, val packageSize: String?, val unit: String,
-    val active: Boolean, val offer: Offer?)
+    val active: Boolean, val offer: Offer?) {
+    /** What one price buys. The backend names the unit of a chosen item the same way. */
+    val saleUnit get() = if (packageSize == null || packageSize == "1") unit else "gói $packageSize $unit"
+}
 data class StoreCatalogPage(val store: PlanStore, val items: List<StoreProduct>, val nextCursor: String?, val warnings: List<String>)
 data class StoreProductChange(val storeVersion: Int, val item: StoreProduct)
 data class PlanMutation(val key: String, val body: String, val planId: String? = null)

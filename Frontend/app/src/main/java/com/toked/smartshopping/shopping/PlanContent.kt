@@ -332,7 +332,9 @@ private fun CategoryStep(state: PlanUiState, onAction: (PlanAction) -> Unit) {
                     shown.forEach { category ->
                         val selected = category.id in state.draft.categoryIds
                         FilterChip(selected, { onAction(PlanAction.Category(category.id)) }, enabled = !state.frozen,
-                            label = { Text(category.name, Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodyMedium) },
+                            // Several chains use the same category names, so outside a chain's own card the chain is part of the label.
+                            label = { Text(if (key == "other") listOfNotNull(category.name, category.retailerIds.singleOrNull()?.let(state::placeNamed)).joinToString(" · ") else category.name,
+                                Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodyMedium) },
                             leadingIcon = if (selected) ({ Icon(painterResource(R.drawable.ic_auth_check), null, Modifier.size(18.dp)) }) else null,
                             shape = RoundedCornerShape(12.dp),
                             colors = if (category.status == "ACTIVE") FilterChipDefaults.filterChipColors()

@@ -70,7 +70,7 @@ fun SessionContent(state: SessionUiState, references: PlanUiState, onAction: (Se
                 when {
                     history != null -> {
                         item { HistorySummary(history) }
-                        items(history.items, key = { it.id }) { HistoryItem(it) }
+                        items(history.items, key = { it.id }) { HistoryItem(it, historyNote(it, history.items)) }
                         item { ListNotice("Tên, số lượng và giá là bản đã lưu khi chốt kế hoạch hoặc khi thêm lúc đang mua; lịch sử không đổi theo giá mới.") }
                     }
                     session != null -> {
@@ -108,7 +108,7 @@ fun SessionContent(state: SessionUiState, references: PlanUiState, onAction: (Se
                     if (history != null) {
                         OutlinedButton({ onAction(SessionAction.AskTemplate(historyId = history.id)) }, Modifier.fillMaxWidth(),
                             enabled = history.items.any { it.status == "PURCHASED" }) { Text("Lưu các món đã mua thành mẫu") }
-                        Button({ onAction(SessionAction.Close) }, Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(16.dp)) { Text("Về trang chủ") }
+                        Button({ onAction(SessionAction.Close) }, Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(16.dp)) { Text("Đóng") }
                     } else Button({ onAction(SessionAction.AskComplete) }, Modifier.fillMaxWidth().heightIn(min = 52.dp),
                         enabled = session != null && !state.busy, shape = RoundedCornerShape(16.dp)) {
                         Icon(painterResource(R.drawable.ic_auth_check), null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)); Text("Hoàn tất mua sắm")
@@ -238,13 +238,14 @@ internal fun routeDelta(meters: Double?, seconds: Double?): String {
     }
 }
 
-@Composable private fun HistoryItem(item: SessionItem) {
+@Composable private fun HistoryItem(item: SessionItem, note: String?) {
     val colors = MaterialTheme.colorScheme; val bought = item.status == "PURCHASED"
     Surface(shape = RoundedCornerShape(14.dp), color = colors.surfaceContainerLowest) {
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(item.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(itemLine(item), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
             }
             Text(outcomeLabel(item.status), style = MaterialTheme.typography.labelMedium, color = if (bought) colors.primary else colors.error)
         }
@@ -340,6 +341,13 @@ private fun itemLine(item: SessionItem) = item.price?.let { "${item.quantity.val
     ?: "${item.quantity.value} ${item.unit} · chưa có giá"
 private fun outcomeLabel(status: String) = when (status) {
     "PURCHASED" -> "Đã mua"; "REMOVED_BY_USER" -> "Đã bỏ"; "SKIPPED_AT_COMPLETION" -> "Bỏ qua khi hoàn tất"; "REPLACED" -> "Đã thay thế"; else -> "Chưa mua"
+}
+/** US-28: how an item differs from the Plan that was finalized. */
+internal fun historyNote(item: SessionItem, items: List<SessionItem>): String? {
+    fun named(other: SessionItem?) = other?.let { "${it.name} ×${it.quantity.value}" }
+    return named(items.firstOrNull { it.replacesId == item.id })?.let { "Thay bằng $it" }
+        ?: named(items.firstOrNull { it.id == item.replacesId })?.let { "Thay cho $it" }
+        ?: if (item.origin == "ADDED_DURING_SHOPPING") "Thêm lúc mua" else null
 }
 internal fun historyCounts(history: ShoppingHistory): String {
     val wanted = history.items.count { it.status != "REPLACED" }

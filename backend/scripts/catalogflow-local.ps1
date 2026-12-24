@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet('Configure', 'Probe')][string]$Action = 'Probe',
-    [string]$BaseUrl = 'https://crawl-data-rosy.vercel.app',
+    [string]$BaseUrl = 'https://crawldata-smoky.vercel.app',
     [switch]$Replace
 )
 $ErrorActionPreference = 'Stop'

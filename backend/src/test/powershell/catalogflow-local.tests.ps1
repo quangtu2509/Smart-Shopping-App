@@ -29,7 +29,7 @@ function Invoke-WebRequest {
     param([string]$Uri, [string]$Method, $Headers, [switch]$UseBasicParsing,
         [int]$TimeoutSec, [int]$MaximumRedirection, [string]$ErrorAction)
     $global:CatalogFixtureState.calls++
-    Assert-True ($Uri -eq 'https://crawl-data-rosy.vercel.app/api/v1/live-products?page=1&limit=1') 'Probe must request exactly one live product'
+    Assert-True ($Uri -eq 'https://crawldata-smoky.vercel.app/api/v1/live-products?page=1&limit=1') 'Probe must request exactly one live product'
     Assert-True ($Method -eq 'Get' -and $UseBasicParsing -and $TimeoutSec -eq 20 -and $MaximumRedirection -eq 0) 'Unsafe request policy'
     Assert-True ($Headers.Authorization -eq ('Bearer ' + $global:CatalogFixtureState.nextKey)) 'Bearer must be sent in the header'
     if ($global:CatalogFixtureState.httpStatus -ne 0) {

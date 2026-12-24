@@ -39,7 +39,7 @@ function Import-Clixml {
     param([string]$LiteralPath)
     $global:SmtpFixtureState.imported += $LiteralPath
     if ($LiteralPath.EndsWith('.env.catalogflow.local.xml')) {
-        return [pscustomobject]@{BaseUrl='https://crawl-data-rosy.vercel.app';ApiKey=(ConvertTo-SecureString 'fixture-catalog-key' -AsPlainText -Force)}
+        return [pscustomobject]@{BaseUrl='https://crawldata-smoky.vercel.app';ApiKey=(ConvertTo-SecureString 'fixture-catalog-key' -AsPlainText -Force)}
     }
     if ($LiteralPath.EndsWith('.env.geoapify.local.xml')) { return [pscustomobject]@{ApiKey=(ConvertTo-SecureString 'fixture-map-key' -AsPlainText -Force)} }
     return $global:SmtpFixtureState.legacyConfig
@@ -92,7 +92,7 @@ try {
     # Real CLI entrypoint arguments, a fake DPAPI object and a non-Gradle command stub.
     Reset-Fixture; $global:SmtpFixtureState.providerExists = $true
     $env:CATALOGFLOW_API_KEY = $null; $env:CATALOGFLOW_BASE_URL = $null
-    [IO.File]::WriteAllText($script:stubPath, "@echo off`r`nif not `"%CATALOGFLOW_API_KEY%`"==`"fixture-catalog-key`" exit /b 2`r`nif not `"%CATALOGFLOW_BASE_URL%`"==`"https://crawl-data-rosy.vercel.app`" exit /b 3`r`nif not `"%~1`"==`"run`" exit /b 4`r`nif not `"%~2`"==`"--args`" exit /b 5`r`nif not `"%~3`"==`"--check-catalog`" exit /b 6`r`nexit /b 0`r`n")
+    [IO.File]::WriteAllText($script:stubPath, "@echo off`r`nif not `"%CATALOGFLOW_API_KEY%`"==`"fixture-catalog-key`" exit /b 2`r`nif not `"%CATALOGFLOW_BASE_URL%`"==`"https://crawldata-smoky.vercel.app`" exit /b 3`r`nif not `"%~1`"==`"run`" exit /b 4`r`nif not `"%~2`"==`"--args`" exit /b 5`r`nif not `"%~3`"==`"--check-catalog`" exit /b 6`r`nexit /b 0`r`n")
     & $script:fixtureScript -Action CheckCatalog | Out-Null
     Assert-True ($global:SmtpFixtureState.prompts.Count -eq 0) 'Catalog check must not prompt for auth or database secrets'
     Assert-True ($global:SmtpFixtureState.imported.Count -eq 1 -and $global:SmtpFixtureState.imported[0].EndsWith('.env.catalogflow.local.xml')) 'Catalog check must only load provider configuration'

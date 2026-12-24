@@ -40,8 +40,8 @@ class PrivateStoresTest {
     private inline fun <reified T> JsonObject.to(): T = Json.decodeFromJsonElement(this)
     private suspend fun ApplicationTestBuilder.store(name: String = "Tạp hóa Cô Ba", lat: Double = 10.5) =
         send(HttpMethod.Post, "/private-stores", """{"name":"$name","location":{"latitude":$lat,"longitude":106.5}}""").data(HttpStatusCode.Created).to<StoreSnapshot>()
-    private suspend fun ApplicationTestBuilder.product(store: StoreSnapshot, version: Int, name: String = "Trứng gà ta", unit: String = "chục", category: String = "plan-food") =
-        send(HttpMethod.Post, "/private-stores/${store.id}/products", """{"expected_version":$version,"custom_name":"$name","category_id":"$category","unit":"$unit"}""").data(HttpStatusCode.Created).to<StoreProductChange>()
+    private suspend fun ApplicationTestBuilder.product(store: StoreSnapshot, version: Int, name: String = "Trứng gà ta", unit: String = "chục", category: String = "plan-food", size: String? = null) =
+        send(HttpMethod.Post, "/private-stores/${store.id}/products", """{"expected_version":$version,"custom_name":"$name","category_id":"$category","unit":"$unit"${if (size == null) "" else ",\"package_size\":\"$size\""}}""").data(HttpStatusCode.Created).to<StoreProductChange>()
     private suspend fun ApplicationTestBuilder.price(store: StoreSnapshot, product: String, version: Int, amount: String, observed: Instant = Instant.now(), stock: String = "IN_STOCK") =
         send(HttpMethod.Put, "/private-stores/${store.id}/products/$product/offer", """{"expected_version":$version,"price":"$amount","currency":"VND","observed_at":"$observed","stock_status":"$stock"}""")
 
@@ -109,7 +109,7 @@ class PrivateStoresTest {
             override suspend fun reverseGeocode(point: Coordinate): Address? = null
         }
         application { authModule(auth, map = map) }
-        val store = store(); val eggs = product(store, 1).item.id; val offer = price(store, eggs, 2, "35000").data().to<StoreProductChange>().item.offer!!
+        val store = store(); val eggs = product(store, 1, size = "10").item.id; val offer = price(store, eggs, 2, "35000").data().to<StoreProductChange>().item.offer!!
         val plans = auth.shoppingPlans(); val data = ShoppingData(db, auth)
         val draft = Json.decodeFromJsonElement<PlanView>(plans.create(token, UUID.randomUUID().toString(), obj("""{"budget":"500000","currency":"VND","selections":[{"retailer_id":null,"store_id":"${store.id}"}],"category_ids":["plan-food"]}""")).data)
         val id = draft.plan.id
@@ -119,6 +119,7 @@ class PrivateStoresTest {
         val home = product(store, 3, "Chổi", "cái", "plan-home").item.id; val broom = price(store, home, 4, "20000").data().to<StoreProductChange>().item.offer!!
         assertEquals(422, send(HttpMethod.Post, "/plans/$id/items", item(home, broom.version, 3)).status.value, "category outside the Plan")
         val listed = send(HttpMethod.Post, "/plans/$id/items", item(eggs, offer.version, 3)).data(HttpStatusCode.Created).to<PlanView>()
+        assertEquals("gói 10 chục", listed.items.single().unit, "the price is for the whole package")
         assertEquals("70000", listed.plan.budget_summary.selected_total); assertEquals(store.id, listed.items.single().selected_price_snapshot!!.store_id)
 
         price(store, eggs, 5, "40000").data()

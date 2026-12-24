@@ -9,7 +9,7 @@ class CatalogFlowConfig private constructor(
     override fun toString(): String = "CatalogFlowConfig(credentials=redacted)"
 
     companion object {
-        const val DEFAULT_ORIGIN = "https://crawl-data-rosy.vercel.app"
+        const val DEFAULT_ORIGIN = "https://crawldata-smoky.vercel.app"
 
         fun fromEnvironment(environment: Map<String, String> = System.getenv()): CatalogFlowConfig? {
             val key = environment["CATALOGFLOW_API_KEY"]

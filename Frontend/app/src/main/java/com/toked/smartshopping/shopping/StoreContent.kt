@@ -196,7 +196,7 @@ private val dayFormat = DateTimeFormatter.ofPattern("dd/MM/yyyy")
     var picking by remember { mutableStateOf(false) }
     AlertDialog(onDismissRequest = { onAction(StoreAction.Back) }, title = { Text("Giá ${form.product.name}") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(form.amount, { edit(form.copy(amount = it.trim())) }, Modifier.fillMaxWidth(), enabled = !state.busy, singleLine = true, label = { Text("Giá một ${form.product.unit}") },
+            OutlinedTextField(form.amount, { edit(form.copy(amount = it.trim())) }, Modifier.fillMaxWidth(), enabled = !state.busy, singleLine = true, label = { Text("Giá một ${form.product.saleUnit}") },
                 suffix = { Text("₫") }, isError = form.amount.isNotEmpty() && !form.valid, supportingText = { Text("Số tiền nguyên, không dấu phân cách.") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             OutlinedButton({ picking = true }, Modifier.fillMaxWidth(), enabled = !state.busy) { Text("Ngày thấy giá: ${form.date.format(dayFormat)}") }

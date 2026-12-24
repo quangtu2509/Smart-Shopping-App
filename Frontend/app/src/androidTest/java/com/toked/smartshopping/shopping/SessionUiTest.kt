@@ -33,6 +33,11 @@ class SessionUiTest {
         compose.onNodeWithContentDescription("Bỏ hoặc thay Sữa tươi 1L").assertExists()
         compose.onNodeWithText("+ Thêm món").assertExists()
     }
+    @Test fun historyShowsTheOldItemWithItsReplacement() {
+        val history = ShoppingHistory("h", "plan", listOf(milk.copy(status = "REPLACED"), milk.copy(id = "i2", name = "Sữa hạt 1L", status = "PURCHASED", origin = "REPLACEMENT", replacesId = "i1")), vnd("30000"), true, "2026-12-23T01:00:00Z")
+        compose.setContent { SmartShoppingTheme { SessionContent(SessionUiState(open = true, history = history), refs, {}) } }
+        compose.onNodeWithText("Thay bằng Sữa hạt 1L ×1").assertIsDisplayed(); compose.onNodeWithText("Thay cho Sữa tươi 1L ×1").assertIsDisplayed(); compose.onNodeWithText("Đã thay thế").assertIsDisplayed()
+    }
     @Test fun comparingWhilePickingShowsUnitPricesAndConfirmation() {
         val small = offer("o1", "r1", "Sữa tươi 1L", "30000", "30000"); val big = offer("o2", "r2", "Sữa tươi 900ml", "29000", "32222", "EXPIRED")
         val actions = mutableListOf<CatalogAction>()

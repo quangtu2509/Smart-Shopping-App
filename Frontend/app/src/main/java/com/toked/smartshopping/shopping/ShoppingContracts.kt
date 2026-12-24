@@ -37,7 +37,8 @@ data class ShoppingPlanView(val plan: ShoppingPlan, val items: List<ShoppingItem
     val activeRouteId: String?, val warnings: List<ShoppingWarning>)
 /** Checklist line from the Session snapshot: name/price/store are what was finalized, not the live catalog. */
 data class SessionItem(val id: String, val name: String, val retailerId: String?, val storeName: String?, val quantity: Quantity, val unit: String,
-    val priority: String, val price: Money?, val status: String, val categoryId: String? = null, val productId: String? = null, val storeId: String? = null)
+    val priority: String, val price: Money?, val status: String, val categoryId: String? = null, val productId: String? = null, val storeId: String? = null,
+    val origin: String = "INITIAL_PLAN", val replacesId: String? = null)
 data class ShoppingSession(val id: String, val version: Int, val planId: String, val status: String, val items: List<SessionItem>,
     val budget: BudgetSummary, val purchasedTotal: Money, val purchasedComplete: Boolean, val historyId: String?, val route: ShoppingRoute? = null)
 data class GeoPoint(val latitude: Double, val longitude: Double)
@@ -215,7 +216,8 @@ object ShoppingContracts {
         SessionItem(text(item,"id"),name,optional(item,"retailer_id"),if (item.isNull("store_snapshot")) null else text(item.getJSONObject("store_snapshot"),"name"),
             Quantity.parse(text(item,"quantity")),text(item,"unit"),priority(item),snapshot?.price,
             text(item,"status").also { require(it in setOf("PENDING","PURCHASED","REMOVED_BY_USER","REPLACED","SKIPPED_AT_COMPLETION")) },optional(item,"category_id"),optional(item,"product_id"),
-            if (item.isNull("store_snapshot")) null else text(item.getJSONObject("store_snapshot"),"id"))
+            if (item.isNull("store_snapshot")) null else text(item.getJSONObject("store_snapshot"),"id"),
+            text(item,"origin").also { require(it in setOf("INITIAL_PLAN","ADDED_DURING_SHOPPING","REPLACEMENT")) },optional(item,"replaces_session_item_id"))
     }.also { items -> require(items.map { it.id }.distinct().size==items.size) }
     internal fun template(json: JSONObject) = ShoppingTemplate(text(json,"id"),integer(json,"version").also { require(it>0) },text(json,"name"),
         array(json,"items") { TemplateItem(text(it,"id"),text(it,"name"),Quantity.parse(text(it,"quantity")),text(it,"unit"),priority(it)) }.also { require(it.isNotEmpty()) },

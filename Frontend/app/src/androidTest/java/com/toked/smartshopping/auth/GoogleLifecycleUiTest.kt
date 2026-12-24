@@ -82,6 +82,7 @@ class GoogleLifecycleUiTest {
         }
         compose.waitUntil(10000) { retained!!.state.value.page == if (waitForStore) AuthPage.REGISTER_SUCCESS else AuthPage.HOME_ENTRY }
         compose.runOnIdle { assertSame(session, store.saved); assertEquals(1, calls) }
+        if (!waitForStore) compose.onNodeWithText("Cá nhân").performClick() // Home shows the email on the account tab
         compose.onNodeWithText(if (waitForStore) "Đăng ký thành công!" else "fixture@gmail.com").assertExists()
     }
 }
