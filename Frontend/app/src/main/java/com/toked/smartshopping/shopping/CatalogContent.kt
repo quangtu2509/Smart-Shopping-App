@@ -71,10 +71,11 @@ fun CatalogContent(state: CatalogUiState, references: PlanUiState, onAction: (Ca
                 item {
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically) {
                         val focus=LocalFocusManager.current
+                        val search={focus.clearFocus();onAction(CatalogAction.Search)}
                         OutlinedTextField(state.search,{onAction(CatalogAction.Query(it))},Modifier.weight(1f),singleLine=true,
                             placeholder={Text("Tìm sản phẩm")},leadingIcon={Icon(painterResource(R.drawable.ic_catalog_search),null)},shape=RoundedCornerShape(16.dp),
-                            keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={focus.clearFocus();onAction(CatalogAction.Search)}))
-                        IconButton({onAction(CatalogAction.Search)}) { Icon(painterResource(R.drawable.ic_auth_arrow_forward),"Tìm sản phẩm") }
+                            keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={search()}))
+                        IconButton(search) { Icon(painterResource(R.drawable.ic_auth_arrow_forward),"Tìm sản phẩm") }
                     }
                 }
                 // STORE-02: products of the User's own store live in that store, not in the chains' catalog.

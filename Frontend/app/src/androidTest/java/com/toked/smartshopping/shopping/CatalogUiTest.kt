@@ -75,6 +75,10 @@ class CatalogUiTest {
         compose.onNode(hasSetTextAction()).performTextInput("sữa")
         compose.onNode(hasSetTextAction()).performImeAction()
         assertTrue(CatalogAction.Query("sữa") in actions);assertEquals(CatalogAction.Search,actions.last())
+        // The arrow closes the keyboard too, or it hides the results.
+        compose.onNode(hasSetTextAction()).performClick().assertIsFocused();actions.clear()
+        compose.onNodeWithContentDescription("Tìm sản phẩm").performClick()
+        assertEquals(CatalogAction.Search,actions.last());compose.onNode(hasSetTextAction()).assertIsNotFocused()
         compose.onNodeWithText("Thực phẩm",useUnmergedTree=true).performClick()
         assertEquals(CatalogAction.Category("c1"),actions.last())
         picture("catalog-light")
